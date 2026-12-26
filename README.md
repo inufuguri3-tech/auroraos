@@ -67,7 +67,7 @@ python tests/qemu_test.py out/AuroraOS-0.2.0-amd64.iso --test all --mode both --
 ### Linux（Debian/Ubuntu）でビルドする
 
 ```bash
-sudo apt install clang lld python3-pip qemu-system-x86 ovmf
+sudo apt install clang lld python3-pip qemu-system-x86 qemu-utils ovmf
 pip3 install pycdlib
 python3 tools/build.py --clean
 python3 tests/qemu_test.py out/*.iso --test all --mode both --disk-bus both
