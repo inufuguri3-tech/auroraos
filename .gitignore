@@ -1,0 +1,7 @@
+build/
+out/
+deps/
+tests/output/
+*.iso
+*.vdi
+__pycache__/
