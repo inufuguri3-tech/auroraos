@@ -4,16 +4,17 @@
 最終的には、中央寄せのタスクバーやスタートメニューのある、Windows 11に近い操作感のデスクトップを目指しています。
 ロゴ・アイコン・フォント・壁紙はすべてオリジナルで、Microsoftの名前やロゴ、フォント、素材は使っていません。
 
-> **今の状態：ステージ(a)「最小構成の起動できるISO」**
-> BIOSとUEFIの両方で起動し、起動画面（ロゴ、ファームウェアの種類、メモリ量、画面解像度）を表示するところまでできています。
-> まだデスクトップ、マウス・キーボード操作、インストーラーはありません。
+> **今の状態：ステージ(b)「インストーラー」まで完了**
+> インストールディスク（ISO）から起動すると、インストーラーが仮想ハードディスクにAuroraOSを書き込みます。
+> そのあとは、ISOを外してもハードディスクから起動します（BIOS・UEFIの両方）。
+> まだデスクトップとマウス操作はありません。インストーラーはキーボードで操作します。
 
 ## 開発の段階
 
 | 段階 | 内容 | 状態 |
 |---|---|---|
 | (a) | 最小構成の起動できるISO（BIOS/UEFI、画面表示、シリアルログ） | **完了**（QEMUで確認） |
-| (b) | インストーラー（ディスクドライバ、パーティション、ファイルシステム、HDDへの書き込み） | 未着手 |
+| (b) | インストーラー（SATA/IDEドライバ、パーティション、FAT32、ブートローダーの書き込み） | **完了**（QEMUで確認） |
 | (c) | デスクトップ（ウィンドウ、タスクバー、スタートメニュー、マウス・キーボード、テーマ） | 未着手 |
 | (d) | アプリと仕上げ | 未着手 |
 
@@ -31,7 +32,7 @@
 PowerShellでISOのあるフォルダに移動して、次のコマンドを実行します。
 
 ```powershell
-Get-FileHash .\AuroraOS-0.1.0-build1-amd64.iso -Algorithm SHA256
+Get-FileHash .\AuroraOS-0.2.0-build2-amd64.iso -Algorithm SHA256
 ```
 
 表示された値が `.sha256` ファイルの中身と同じなら、ファイルは壊れていません。
@@ -56,8 +57,10 @@ python tools/build.py --clean
 ```
 
 ```powershell
-python tests/qemu_test.py out/AuroraOS-0.1.0-amd64.iso
+python tests/qemu_test.py out/AuroraOS-0.2.0-amd64.iso --test all --mode both --disk-bus both
 ```
+
+このテストは、BIOS/UEFI と SATA/IDE のすべての組み合わせで「ISOから起動 → インストーラーでキーを押してインストール → ISOを外してHDDから起動」までを自動で行います。
 
 できたISOは `out/` に、テストの画面写真とシリアルログは `tests/output/` に保存されます。
 
@@ -67,7 +70,7 @@ python tests/qemu_test.py out/AuroraOS-0.1.0-amd64.iso
 sudo apt install clang lld python3-pip qemu-system-x86 ovmf
 pip3 install pycdlib
 python3 tools/build.py --clean
-python3 tests/qemu_test.py out/*.iso
+python3 tests/qemu_test.py out/*.iso --test all --mode both --disk-bus both
 ```
 
 ## VirtualBoxでの起動手順
@@ -78,9 +81,29 @@ python3 tests/qemu_test.py out/*.iso
 4. ハードウェア：メモリ **4096 MB 以上**、プロセッサー **2 以上**。UEFIで試したいときは **EFIを有効化** にチェックを入れます（入れなければBIOSで起動します）。
 5. ハードディスク：**40 GB** の仮想ディスクを作成します（ステージ(b)のインストーラーで使う予定です。今はまだ使いません）。
 6. 作成後に **設定 → ディスプレイ** を開き、ビデオメモリーを **128 MB**、グラフィックコントローラーを **VMSVGA** にします。
-7. **起動** を押すと、AuroraOSの起動メニューが3秒表示されたあと、起動画面が表示されます。
+7. **起動** を押すと、起動メニューが5秒表示されたあと、自動で「Install AuroraOS」が始まります。
+   ディスクを変更せずに試したいときは、メニューで矢印キーを押して「Try AuroraOS without installing」を選び、Enterを押します。
 
-> 注意: このリポジトリの作者のPCでは、VirtualBox 7.2.20がWindows側の証明書チェック（`VERR_CR_X509_CPV_NOT_VALID_AT_TIME`）で、どのVMも起動できない状態でした。
+### インストールの手順
+
+1. 「Welcome」画面で **Enter** を押します。
+2. 「Choose a disk」画面で、上下の矢印キーでディスクを選び、**Enter** を押します。
+3. 「Ready to install」画面で **Y** を押します。**選んだディスクの中身はすべて消えます。**
+4. 進行状況のバーが100%になり「All done!」と表示されたら、VirtualBoxのメニューで
+   **デバイス → 光学ドライブ → 仮想ドライブからディスクを除去** を選んで、ISOを取り外します。
+5. **Enter** を押すと再起動し、ハードディスクからAuroraOSが起動します。
+
+インストーラーが作るディスクの中身（MBR方式）:
+
+| 場所 | 内容 |
+|---|---|
+| 先頭（LBA 0〜62） | Limineのブートコード（BIOS起動用） |
+| パーティション1（最大32 GB、FAT32、EFIシステムパーティション） | `EFI/BOOT/BOOTX64.EFI`（UEFI起動用）、`boot/limine/`（起動メニュー）、`boot/kernel.elf`（カーネル） |
+
+40 GBのディスクの場合、残りの約8 GBは今は使いません（今後のステージで使う予定です）。
+
+> 注意: 動作確認はQEMUで行っています。VirtualBoxでの動作はまだ確認できていません。
+> このリポジトリの作者のPCでは、VirtualBox 7.2.20がWindows側の証明書チェック（`VERR_CR_X509_CPV_NOT_VALID_AT_TIME`）で、どのVMも起動できない状態でした。
 > 同じエラーが出る場合は、VirtualBoxを最新版に更新してください。
 
 ## Windows 11との違い
@@ -88,7 +111,8 @@ python3 tests/qemu_test.py out/*.iso
 - **Windowsのプログラム（.exe）は動きません。** AuroraOSのカーネルとAPIは完全に独自のもので、Windowsとの互換性はありません。
 - Linux用のアプリも動きません。AuroraOS用に作ったアプリだけが動きます。
 - 本物のWebブラウザ（Chrome、Firefoxなど）、Office、ゲームなどの既存ソフトは動きません。アプリは自作の簡単なもの（メモ帳、電卓、ファイル表示など）になる予定です。
-- ハードウェア対応は、VirtualBox・QEMUで使われる仮想ハードウェアに限られます。実機での動作は想定していません。
+- ハードウェア対応は、VirtualBox・QEMUで使われる仮想ハードウェア（SATA/IDEディスク、PS/2キーボード）に限られます。実機での動作は想定していません。
+- インストーラーは英語表示で、ディスク全体を消して使う方式だけです。Windowsとのデュアルブートやパーティションの手動設定はできません。
 - 現時点ではデスクトップ画面もまだありません（ステージ(c)で作ります）。
 
 ## フォルダ構成

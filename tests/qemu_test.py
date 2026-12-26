@@ -1,38 +1,42 @@
 #!/usr/bin/env python3
-"""Boot-test an AuroraOS ISO in QEMU, in BIOS and/or UEFI mode.
+"""Automated QEMU tests for an AuroraOS ISO.
 
-    python tests/qemu_test.py out/AuroraOS-0.1.0-amd64.iso [--mode bios|uefi|both]
+    python tests/qemu_test.py ISO                      # live boot test, BIOS + UEFI
+    python tests/qemu_test.py ISO --test install       # install to a blank disk, then boot it
+    python tests/qemu_test.py ISO --test all --mode both --disk-bus both
 
-For each mode it boots the ISO headless, waits for the kernel to print
-AURORAOS-BOOT-OK on the serial port, saves a screenshot (PNG) and the serial
-log into tests/output/, and exits non-zero if any mode fails.
+Live test: boots the disc and waits for "AURORAOS-BOOT-OK" on the serial port.
+Install test: boots the disc with a blank virtual hard disk, presses keys in the
+installer (Enter, Enter, Y) through QEMU's monitor like a user would, waits for
+"AURORAOS-INSTALL-OK", then powers off, removes the disc, boots from the hard
+disk alone and waits for "AURORAOS-BOOT-OK mode=installed".
+
+Screenshots (PNG) and serial logs go to tests/output/. Exit code 1 on any failure.
 """
 import argparse, json, os, shutil, socket, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTDIR = ROOT / "tests" / "output"
-MARKER = "AURORAOS-BOOT-OK"
 
 
-def find_qemu():
-    for c in ("qemu-system-x86_64", "qemu-system-x86_64.exe"):
+def find_exe(name):
+    for c in (name, name + ".exe"):
         p = shutil.which(c)
         if p:
             return Path(p)
-    p = Path(r"C:\Program Files\qemu\qemu-system-x86_64.exe")
+    p = Path(r"C:\Program Files\qemu") / (name + ".exe")
     if p.exists():
         return p
-    sys.exit("error: qemu-system-x86_64 not found")
+    sys.exit(f"error: {name} not found")
 
 
 def find_ovmf(qemu):
-    cands = [qemu.parent / "share" / "edk2-x86_64-code.fd",
-             Path("/usr/share/qemu/edk2-x86_64-code.fd"),
-             Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),
-             Path("/usr/share/OVMF/OVMF_CODE.fd"),
-             Path("/usr/share/ovmf/OVMF.fd")]
-    for c in cands:
+    for c in [qemu.parent / "share" / "edk2-x86_64-code.fd",
+              Path("/usr/share/qemu/edk2-x86_64-code.fd"),
+              Path("/usr/share/OVMF/OVMF_CODE_4M.fd"),
+              Path("/usr/share/OVMF/OVMF_CODE.fd"),
+              Path("/usr/share/ovmf/OVMF.fd")]:
         if c.exists():
             return c
     sys.exit("error: UEFI firmware (OVMF/edk2) not found")
@@ -47,14 +51,14 @@ class QMP:
         end = time.time() + timeout
         while True:
             try:
-                self.s = socket.create_connection(("127.0.0.1", port), timeout=5)
+                self.s = socket.create_connection(("127.0.0.1", port), timeout=10)
                 break
             except OSError:
                 if time.time() > end:
                     raise
                 time.sleep(0.3)
         self.f = self.s.makefile("rw")
-        json.loads(self.f.readline())  # greeting
+        json.loads(self.f.readline())
         self.cmd("qmp_capabilities")
 
     def cmd(self, name, **args):
@@ -64,65 +68,152 @@ class QMP:
             if "return" in msg or "error" in msg:
                 return msg
 
+    def key(self, qcode):
+        self.cmd("send-key", keys=[{"type": "qcode", "data": qcode}])
 
-def run(qemu, iso, mode, timeout):
-    OUTDIR.mkdir(parents=True, exist_ok=True)
-    serial = OUTDIR / f"serial-{mode}.log"
-    shot = OUTDIR / f"screen-{mode}.png"
-    for p in (serial, shot):
-        if p.exists():
-            p.unlink()
-    port = free_port()
-    args = [str(qemu), "-machine", "q35", "-m", "512", "-smp", "2",
-            "-accel", os.environ.get("QEMU_ACCEL", "tcg"),
-            "-cdrom", str(iso), "-boot", "d",
-            "-serial", f"file:{serial}", "-display", "none", "-vga", "std",
-            "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off", "-no-reboot"]
-    if mode == "uefi":
-        code = find_ovmf(qemu)
-        args += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}"]
-        # Distro OVMF builds (e.g. Ubuntu) also want a writable variable store.
-        vars_src = Path(str(code).replace("CODE", "VARS"))
-        if vars_src != code and vars_src.exists():
-            vars_copy = OUTDIR / "uefi-vars.fd"
-            shutil.copyfile(vars_src, vars_copy)
-            args += ["-drive", f"if=pflash,format=raw,unit=1,file={vars_copy}"]
-    proc = subprocess.Popen(args)
-    ok = False
-    try:
-        qmp = QMP(port)
-        end = time.time() + timeout
-        while time.time() < end and proc.poll() is None:
-            if serial.exists() and MARKER in serial.read_text(errors="replace"):
-                ok = True
-                break
-            time.sleep(1)
-        time.sleep(2)  # let the screen finish drawing
-        qmp.cmd("screendump", filename=str(shot), format="png")
-        time.sleep(1)
-        qmp.cmd("quit")
-    finally:
+
+class VM:
+    """One QEMU run. steps: list of (marker_to_wait_for, key_to_press_or_None, screenshot_name_or_None)."""
+
+    def __init__(self, qemu, name, firmware, disk_bus, iso=None, disk=None):
+        self.qemu, self.name, self.firmware, self.disk_bus = qemu, name, firmware, disk_bus
+        self.iso, self.disk = iso, disk
+        self.serial = OUTDIR / f"serial-{name}.log"
+
+    def args(self, port):
+        machine = "q35" if self.disk_bus == "ahci" else "pc"
+        a = [str(self.qemu), "-machine", machine, "-m", "1024", "-smp", "2",
+             "-accel", os.environ.get("QEMU_ACCEL", "tcg"),
+             "-serial", f"file:{self.serial}", "-display", "none", "-vga", "std",
+             "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off", "-no-reboot"]
+        if self.disk:
+            a += ["-drive", f"file={self.disk},format=qcow2,if=ide,index=0,media=disk"]
+        if self.iso:
+            a += ["-drive", f"file={self.iso},format=raw,if=ide,index=2,media=cdrom,readonly=on"]
+        a += ["-boot", "d" if self.iso else "c"]
+        if self.firmware == "uefi":
+            code = find_ovmf(self.qemu)
+            a += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}"]
+            vars_src = Path(str(code).replace("CODE", "VARS"))
+            if vars_src != code and vars_src.exists():
+                vcopy = OUTDIR / f"vars-{self.name}.fd"
+                shutil.copyfile(vars_src, vcopy)
+                a += ["-drive", f"if=pflash,format=raw,unit=1,file={vcopy}"]
+        return a
+
+    def log(self):
+        return self.serial.read_text(errors="replace") if self.serial.exists() else ""
+
+    def run(self, steps, timeout):
+        OUTDIR.mkdir(parents=True, exist_ok=True)
+        if self.serial.exists():
+            self.serial.unlink()
+        port = free_port()
+        proc = subprocess.Popen(self.args(port))
+        ok, failed_at = True, None
         try:
-            proc.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-    log = serial.read_text(errors="replace") if serial.exists() else ""
-    print(f"===== {mode.upper()}: {'PASS' if ok else 'FAIL'} =====")
-    print(log.strip()[-2000:])
-    print(f"screenshot: {shot}")
+            qmp = QMP(port)
+            for marker, key, shot in steps:
+                end = time.time() + timeout
+                pos_ok = False
+                while time.time() < end and proc.poll() is None:
+                    if marker in self.log():
+                        pos_ok = True
+                        break
+                    if "KERNEL PANIC" in self.log():
+                        break
+                    time.sleep(0.5)
+                if not pos_ok:
+                    ok, failed_at = False, marker
+                    qmp.cmd("screendump", filename=str(OUTDIR / f"screen-{self.name}-FAILED.png"), format="png")
+                    break
+                time.sleep(1.5)  # let the screen finish drawing
+                if shot:
+                    qmp.cmd("screendump", filename=str(OUTDIR / f"screen-{self.name}-{shot}.png"), format="png")
+                    time.sleep(0.5)
+                if key:
+                    qmp.key(key)
+            try:
+                qmp.cmd("quit")
+            except (OSError, ValueError):
+                pass  # QEMU may close the socket before answering "quit"
+        except Exception as e:  # noqa: BLE001
+            ok, failed_at = False, f"exception: {e}"
+        finally:
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        return ok, failed_at
+
+
+def report(name, ok, failed_at, vm):
+    print(f"===== {name}: {'PASS' if ok else 'FAIL'} =====")
+    if not ok:
+        print(f"  did not see: {failed_at}")
+    lines = [l for l in vm.log().splitlines() if l.strip() and not l.startswith("pci ")]
+    print("\n".join("  " + l for l in lines[-12:]))
+
+
+def test_live(qemu, iso, fw, bus, timeout):
+    name = f"live-{fw}-{bus}"
+    vm = VM(qemu, name, fw, bus, iso=iso)
+    ok, at = vm.run([("Boot mode: installer", None, None),
+                     ("INSTALLER: screen=welcome", None, "welcome"),
+                     ], timeout)
+    report(name, ok, at, vm)
     return ok
+
+
+def test_install(qemu, iso, fw, bus, timeout):
+    qimg = find_exe("qemu-img")
+    disk = OUTDIR / f"disk-{fw}-{bus}.qcow2"
+    OUTDIR.mkdir(parents=True, exist_ok=True)
+    if disk.exists():
+        disk.unlink()
+    subprocess.run([str(qimg), "create", "-q", "-f", "qcow2", str(disk), "2G"], check=True)
+
+    name = f"install-{fw}-{bus}"
+    vm = VM(qemu, name, fw, bus, iso=iso, disk=disk)
+    ok, at = vm.run([
+        ("INSTALLER: screen=welcome", "ret", "1-welcome"),
+        ("INSTALLER: screen=disks", "ret", "2-disks"),
+        ("INSTALLER: screen=confirm", "y", "3-confirm"),
+        ("AURORAOS-INSTALL-OK", None, None),
+        ("INSTALLER: screen=done", None, "4-done"),
+    ], timeout)
+    report(name, ok, at, vm)
+    if not ok:
+        return False
+
+    name2 = f"installed-{fw}-{bus}"
+    vm2 = VM(qemu, name2, fw, bus, disk=disk)
+    ok2, at2 = vm2.run([("AURORAOS-BOOT-OK mode=installed", None, "boot")], timeout)
+    report(name2, ok2, at2, vm2)
+    disk.unlink(missing_ok=True)
+    return ok2
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("iso")
+    ap.add_argument("--test", choices=["live", "install", "all"], default="live")
     ap.add_argument("--mode", choices=["bios", "uefi", "both"], default="both")
-    ap.add_argument("--timeout", type=int, default=180)
+    ap.add_argument("--disk-bus", choices=["ahci", "ide", "both"], default="ahci")
+    ap.add_argument("--timeout", type=int, default=240)
     a = ap.parse_args()
-    qemu = find_qemu()
-    modes = ["bios", "uefi"] if a.mode == "both" else [a.mode]
-    results = {m: run(qemu, Path(a.iso).resolve(), m, a.timeout) for m in modes}
-    print("SUMMARY:", ", ".join(f"{m}={'PASS' if r else 'FAIL'}" for m, r in results.items()))
+    qemu = find_exe("qemu-system-x86_64")
+    iso = Path(a.iso).resolve()
+    fws = ["bios", "uefi"] if a.mode == "both" else [a.mode]
+    buses = ["ahci", "ide"] if a.disk_bus == "both" else [a.disk_bus]
+    results = {}
+    for fw in fws:
+        for bus in buses:
+            if a.test in ("live", "all"):
+                results[f"live-{fw}-{bus}"] = test_live(qemu, iso, fw, bus, a.timeout)
+            if a.test in ("install", "all"):
+                results[f"install+boot-{fw}-{bus}"] = test_install(qemu, iso, fw, bus, a.timeout)
+    print("SUMMARY:", ", ".join(f"{k}={'PASS' if v else 'FAIL'}" for k, v in results.items()))
     sys.exit(0 if all(results.values()) else 1)
 
 

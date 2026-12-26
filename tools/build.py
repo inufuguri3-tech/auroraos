@@ -10,7 +10,7 @@ bootloader, and writes a hybrid BIOS/UEFI ISO with pycdlib.
 Works on Windows (LLVM installed) and Linux (apt install clang lld).
 Requires: pip install pycdlib
 """
-import argparse, hashlib, io, os, shutil, subprocess, sys, urllib.request, zipfile
+import argparse, hashlib, io, os, re, shutil, subprocess, sys, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,6 +30,10 @@ CFLAGS = [
     "-m64", "-march=x86-64", "-mabi=sysv", "-mno-80387", "-mno-mmx",
     "-mno-sse", "-mno-sse2", "-mno-red-zone", "-mcmodel=kernel",
 ]
+
+
+def ALIGN(x, a):
+    return (x + a - 1) // a * a
 
 
 def find_tool(name):
@@ -89,7 +93,7 @@ def build_kernel():
     objdir.mkdir(parents=True, exist_ok=True)
     srcdir = ROOT / "kernel" / "src"
     objs = []
-    for src in sorted(srcdir.rglob("*.c")):
+    for src in sorted(list(srcdir.rglob("*.c")) + list(srcdir.rglob("*.S"))):
         obj = objdir / (src.relative_to(srcdir).as_posix().replace("/", "_") + ".o")
         cmd = [clang, *CFLAGS, f"-DAURORA_BUILD=\"{version()}\"", "-I", str(srcdir), "-c", str(src), "-o", str(obj)]
         print("CC", src.relative_to(ROOT).as_posix())
@@ -109,6 +113,17 @@ def version():
     return f"{v}-build{n}" if n else v
 
 
+def limine_hdd_bin(limine):
+    """Limine's BIOS hard-disk boot code (boot sector + stage 2), which the
+    installer writes to the target disk. It ships as a C array in limine-bios-hdd.h."""
+    text = (limine / "limine-bios-hdd.h").read_text()
+    body = text[text.index("{") + 1:text.rindex("}")]
+    data = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})", body))
+    if len(data) < 1024:
+        sys.exit("error: could not read limine-bios-hdd.h")
+    return data
+
+
 def make_iso(kernel, limine, iso_path):
     import pycdlib
 
@@ -118,6 +133,8 @@ def make_iso(kernel, limine, iso_path):
         "/boot/limine/limine-bios.sys": (limine / "limine-bios.sys").read_bytes(),
         "/boot/limine/limine-bios-cd.bin": (limine / "limine-bios-cd.bin").read_bytes(),
         "/boot/limine/limine-uefi-cd.bin": (limine / "limine-uefi-cd.bin").read_bytes(),
+        "/boot/limine/limine-bios-hdd.bin": limine_hdd_bin(limine),
+        "/boot/limine/limine-installed.conf": (ROOT / "boot" / "limine-installed.conf").read_bytes(),
         "/EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
     }
     iso = pycdlib.PyCdlib()
@@ -148,6 +165,13 @@ def make_iso(kernel, limine, iso_path):
                      media_name="noemul", efi=True)
     iso.write(str(iso_path))
     iso.close()
+    # Pad the image: boot loaders read the disc in large aligned blocks, and a
+    # block that runs past the end of the medium fails (xorriso pads for the
+    # same reason). 1 MiB of zeros, rounded up to a 64 KiB boundary.
+    size = iso_path.stat().st_size
+    padded = ALIGN(size + (1 << 20), 1 << 16)
+    with open(iso_path, "ab") as f:
+        f.write(b"\0" * (padded - size))
 
 
 def limine_bios_install(limine, iso_path):

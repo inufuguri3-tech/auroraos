@@ -77,3 +77,22 @@ int snprintf(char *buf, size_t size, const char *fmt, ...) {
     va_end(ap);
     return r;
 }
+
+int strcmp(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
+int strncmp(const char *a, const char *b, size_t n) {
+    for (; n; n--, a++, b++) {
+        if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
+    }
+    return 0;
+}
+
+const char *strstr(const char *h, const char *n) {
+    size_t l = strlen(n);
+    if (!l) return h;
+    for (; *h; h++) if (!strncmp(h, n, l)) return h;
+    return 0;
+}

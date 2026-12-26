@@ -13,10 +13,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out the project
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install build and test tools
         run: |
@@ -29,14 +29,14 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: python3 tools/build.py --clean
 
-      - name: Boot test in QEMU (BIOS and UEFI)
-        run: python3 tests/qemu_test.py out/*.iso --mode both --timeout 240
+      - name: Test in QEMU (live boot + install to disk + boot from disk; BIOS/UEFI x SATA/IDE)
+        run: python3 tests/qemu_test.py out/*.iso --test all --mode both --disk-bus both --timeout 300
 
       - name: Show checksum
         run: cat out/*.sha256
 
       - name: Upload the ISO
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AuroraOS-iso-build${{ github.run_number }}
           path: |
@@ -46,10 +46,12 @@ jobs:
 
       - name: Upload boot test screenshots and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: boot-test-build${{ github.run_number }}
-          path: tests/output/
+          path: |
+            tests/output/*.png
+            tests/output/*.log
           retention-days: 30
 
       - name: Attach the ISO to the GitHub release

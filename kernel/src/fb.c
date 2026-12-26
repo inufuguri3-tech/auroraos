@@ -94,3 +94,13 @@ void draw_gradient(surface_t *s, uint32_t top, uint32_t bottom) {
         for (uint32_t i = 0; i < s->width; i++) row[i] = c;
     }
 }
+
+/* The AuroraOS mark: four rounded panes, the right column raised like an aurora band. */
+void draw_logo(surface_t *s, int cx, int cy, int size) {
+    int gap = size / 12, half = (size - gap) / 2, r = size / 10;
+    int x0 = cx - size / 2, y0 = cy - size / 2;
+    fill_round_rect(s, x0, y0 + gap, half, half, r, rgb(0x3d, 0xd6, 0xb5));
+    fill_round_rect(s, x0 + half + gap, y0, half, half, r, rgb(0x4f, 0x9d, 0xff));
+    fill_round_rect(s, x0, y0 + half + gap * 2, half, half, r, rgb(0x26, 0xb3, 0xe6));
+    fill_round_rect(s, x0 + half + gap, y0 + half + gap, half, half, r, rgb(0x8a, 0x6c, 0xff));
+}
