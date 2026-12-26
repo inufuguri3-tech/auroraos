@@ -69,7 +69,30 @@ class QMP:
                 return msg
 
     def key(self, qcode):
-        self.cmd("send-key", keys=[{"type": "qcode", "data": qcode}])
+        """qcode: "ret", a combo tuple like ("meta_l", "e"), or "type:text" to type text."""
+        if isinstance(qcode, str) and qcode.startswith("type:"):
+            for ch in qcode[5:]:
+                self.cmd("send-key", keys=[{"type": "qcode", "data": QCODES.get(ch, ch)}])
+                time.sleep(0.08)
+            return
+        keys = qcode if isinstance(qcode, (tuple, list)) else [qcode]
+        self.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in keys], **{"hold-time": 150})
+
+    def mouse(self, dx=0, dy=0, button=None):
+        """Relative pointer motion, optionally followed by a click of `button` (left/right)."""
+        while dx or dy:
+            sx, sy = max(-100, min(100, dx)), max(-100, min(100, dy))
+            self.cmd("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": sx}},
+                                                 {"type": "rel", "data": {"axis": "y", "value": sy}}])
+            dx, dy = dx - sx, dy - sy
+            time.sleep(0.03)
+        if button:
+            for down in (True, False):
+                self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+                time.sleep(0.1)
+
+
+QCODES = {" ": "spc", "-": "minus", ".": "dot", "/": "slash"}
 
 
 class VM:
@@ -113,12 +136,14 @@ class VM:
         ok, failed_at = True, None
         try:
             qmp = QMP(port)
+            pos, prev = 0, None   # each new marker must appear after the previous one
             for marker, key, shot in steps:
                 end = time.time() + timeout
-                pos_ok = False
-                while time.time() < end and proc.poll() is None:
-                    if marker in self.log():
-                        pos_ok = True
+                pos_ok = marker == prev
+                while not pos_ok and time.time() < end and proc.poll() is None:
+                    i = self.log().find(marker, pos)
+                    if i >= 0:
+                        pos, pos_ok = i + len(marker), True
                         break
                     if "KERNEL PANIC" in self.log():
                         break
@@ -127,11 +152,14 @@ class VM:
                     ok, failed_at = False, marker
                     qmp.cmd("screendump", filename=str(OUTDIR / f"screen-{self.name}-FAILED.png"), format="png")
                     break
+                prev = marker
                 time.sleep(1.5)  # let the screen finish drawing
                 if shot:
                     qmp.cmd("screendump", filename=str(OUTDIR / f"screen-{self.name}-{shot}.png"), format="png")
                     time.sleep(0.5)
-                if key:
+                if callable(key):
+                    key(qmp)
+                elif key:
                     qmp.key(key)
             try:
                 qmp.cmd("quit")
@@ -165,6 +193,57 @@ def test_live(qemu, iso, fw, bus, timeout):
     return ok
 
 
+def test_desktop(qemu, iso, fw, bus, timeout):
+    """Starts the live desktop from the installer's welcome screen (Esc) and walks
+    through lock screen, sign-in, Start menu search, quick settings, a window,
+    snapping, dark mode and Alt+Tab, taking a screenshot at each step."""
+    name = f"desktop-{fw}-{bus}"
+    vm = VM(qemu, name, fw, bus, iso=iso)
+    home = lambda q: q.mouse(-3000, -3000)                       # pointer to the top-left corner
+    ok, at = vm.run([
+        ("INSTALLER: screen=welcome", "esc", None),
+        ("DESKTOP: lock screen", "ret", "1-lock"),
+        ("DESKTOP: sign-in screen", None, "2-signin"),
+        ("DESKTOP: sign-in screen", "ret", None),
+        ("DESKTOP: signed in", None, "3-desktop"),
+        ("DESKTOP: signed in", "meta_l", None),
+        ("DESKTOP: start menu open", None, "4-start"),
+        ("DESKTOP: start menu open", "type:set", None),
+        ("DESKTOP: start menu open", None, "5-search"),
+        ("DESKTOP: start menu open", "ret", None),
+        ("DESKTOP: window opened app=settings", None, "6-settings"),
+        ("DESKTOP: window opened app=settings", ("meta_l", "left"), None),
+        ("DESKTOP: window snapped app=settings", ("meta_l", "e"), None),
+        ("DESKTOP: window opened app=files", ("meta_l", "right"), None),
+        ("DESKTOP: window snapped app=files", None, "7-snapped"),
+        ("DESKTOP: window snapped app=files", ("meta_l", "a"), None),
+        ("DESKTOP: quick settings open", None, "8-quick"),
+        ("DESKTOP: quick settings open", "esc", None),
+        ("DESKTOP: quick settings open", ("meta_l", "d"), None),
+        ("DESKTOP: show desktop", home, None),
+        ("DESKTOP: show desktop", lambda q: q.mouse(500, 400, "right"), None),
+        ("DESKTOP: context menu", None, "9-context"),
+        ("DESKTOP: context menu", "esc", None),
+        ("DESKTOP: context menu", ("meta_l", "d"), None),
+        ("DESKTOP: show desktop (0 hidden)", ("meta_l", "n"), None),
+        ("DESKTOP: notification center open", None, "10-notifications"),
+        ("DESKTOP: notification center open", "esc", None),
+        ("DESKTOP: notification center open", ("alt", "tab"), None),
+        ("DESKTOP: alt-tab switched", ("meta_l", "up"), None),
+        ("DESKTOP: alt-tab switched", None, "11-maximized"),
+        ("DESKTOP: alt-tab switched", "meta_l", None),
+        ("DESKTOP: start menu open", "type:dark", None),
+        ("DESKTOP: start menu open", "ret", None),
+        ("DESKTOP: theme dark", None, "12-dark"),
+        ("DESKTOP: theme dark", "meta_l", None),
+        ("DESKTOP: theme dark", None, "13-dark-start"),
+        ("DESKTOP: theme dark", ("meta_l", "l"), None),
+        ("DESKTOP: lock screen", None, None),
+    ], timeout)
+    report(name, ok, at, vm)
+    return ok
+
+
 def test_install(qemu, iso, fw, bus, timeout):
     qimg = find_exe("qemu-img")
     disk = OUTDIR / f"disk-{fw}-{bus}.qcow2"
@@ -188,7 +267,14 @@ def test_install(qemu, iso, fw, bus, timeout):
 
     name2 = f"installed-{fw}-{bus}"
     vm2 = VM(qemu, name2, fw, bus, disk=disk)
-    ok2, at2 = vm2.run([("AURORAOS-BOOT-OK mode=installed", None, "boot")], timeout)
+    ok2, at2 = vm2.run([("assets: ", None, None),
+                        ("AURORAOS-BOOT-OK mode=installed", None, None),
+                        ("DESKTOP: lock screen", None, "boot"),
+                        ("DESKTOP: lock screen", "ret", None),
+                        ("DESKTOP: sign-in screen", "ret", None),
+                        ("DESKTOP: signed in", None, "desktop")], timeout)
+    if ok2 and "fonts ok" not in vm2.log():
+        ok2, at2 = False, "assets loaded from the installed disk (fonts ok)"
     report(name2, ok2, at2, vm2)
     disk.unlink(missing_ok=True)
     return ok2
@@ -197,7 +283,7 @@ def test_install(qemu, iso, fw, bus, timeout):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("iso")
-    ap.add_argument("--test", choices=["live", "install", "all"], default="live")
+    ap.add_argument("--test", choices=["live", "desktop", "install", "all"], default="live")
     ap.add_argument("--mode", choices=["bios", "uefi", "both"], default="both")
     ap.add_argument("--disk-bus", choices=["ahci", "ide", "both"], default="ahci")
     ap.add_argument("--timeout", type=int, default=240)
@@ -211,6 +297,8 @@ def main():
         for bus in buses:
             if a.test in ("live", "all"):
                 results[f"live-{fw}-{bus}"] = test_live(qemu, iso, fw, bus, a.timeout)
+            if a.test in ("desktop", "all"):
+                results[f"desktop-{fw}-{bus}"] = test_desktop(qemu, iso, fw, bus, a.timeout)
             if a.test in ("install", "all"):
                 results[f"install+boot-{fw}-{bus}"] = test_install(qemu, iso, fw, bus, a.timeout)
     print("SUMMARY:", ", ".join(f"{k}={'PASS' if v else 'FAIL'}" for k, v in results.items()))

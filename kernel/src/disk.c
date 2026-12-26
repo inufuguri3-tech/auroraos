@@ -49,6 +49,9 @@ void ata_copy_string(char *dst, const uint16_t *src, int words) {
 }
 
 void disk_probe_all(void) {
+    static bool probed;
+    if (probed) return;
+    probed = true;
     disk_count = 0;
     static pci_dev_t devs[64];
     int n = pci_scan(devs, 64);

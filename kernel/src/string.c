@@ -96,3 +96,23 @@ const char *strstr(const char *h, const char *n) {
     for (; *h; h++) if (!strncmp(h, n, l)) return h;
     return 0;
 }
+
+static char lowc(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
+const char *stristr(const char *h, const char *n) {
+    size_t l = strlen(n);
+    if (!l) return h;
+    for (; *h; h++) {
+        size_t i = 0;
+        while (i < l && h[i] && lowc(h[i]) == lowc(n[i])) i++;
+        if (i == l) return h;
+    }
+    return 0;
+}
+
+void strlcpy(char *d, const char *s, size_t n) {
+    if (!n) return;
+    size_t i = 0;
+    for (; i + 1 < n && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+}

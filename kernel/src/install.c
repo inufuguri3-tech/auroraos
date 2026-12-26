@@ -161,6 +161,8 @@ bool install_to_disk(disk_t *d, progress_fn progress, char *err, size_t elen) {
     const bootfile_t *hdd = bootfile_find("limine-bios-hdd.bin");
     const bootfile_t *conf = bootfile_find("limine-installed.conf");
     const bootfile_t *kern = bootfile_find("kernel.elf");
+    const bootfile_t *assets = bootfile_find("assets.bin");
+    nnodes = 0;
     if (!efi || !bsys || !hdd || !conf || !kern) return fail("installation files are missing from the boot medium");
     if (d->sectors < MIN_DISK) return fail("the disk is too small (at least 512 MB is needed)");
     if (hdd->size <= 512 || hdd->size - 512 > 63 * 512 - STAGE2_LOC) return fail("unexpected Limine stage 2 size");
@@ -188,6 +190,10 @@ bool install_to_disk(disk_t *d, progress_fn progress, char *err, size_t elen) {
     add_node(lim, "limine-bios.sys", false, bsys->data, (uint32_t)bsys->size);
     add_node(lim, "limine.conf", false, conf->data, (uint32_t)conf->size);
     add_node(boot, "kernel.elf", false, kern->data, (uint32_t)kern->size);
+    if (assets) {
+        node_t *aur = add_node(boot, "aurora", true, 0, 0);
+        add_node(aur, "assets.bin", false, assets->data, (uint32_t)assets->size);
+    }
 
     /* ---- allocate clusters (contiguous, in node order) ---- */
     uint32_t next = 2;
@@ -301,6 +307,8 @@ bool install_to_disk(disk_t *d, progress_fn progress, char *err, size_t elen) {
         uint8_t *chk = kalloc(bytes);
         if (!chk || !disk_read(d, lba, bytes / 512, chk) || memcmp(chk, buf, bytes))
             return fail("verification of the copied files failed");
+        kfree(chk);
+        kfree(buf);
         report(72 + 18 * (i + 1) / nnodes, "Copying files");
     }
 

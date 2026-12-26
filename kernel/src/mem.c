@@ -1,4 +1,4 @@
-/* AuroraOS kernel - physical memory (bump allocator), MMIO mapping, TSC timer */
+/* AuroraOS kernel - physical memory, kernel heap, MMIO mapping, TSC timer, power */
 #include "kernel.h"
 #include "limine.h"
 
@@ -48,9 +48,90 @@ uint64_t pmm_alloc(size_t bytes, size_t align) {
     return 0;
 }
 
-void *kalloc(size_t bytes) {
-    uint64_t p = pmm_alloc(bytes, 16);
-    return p ? phys_to_virt(p) : 0;
+/* ---- kernel heap: first-fit block list with coalescing ----
+ * Carved from the end of the largest low-memory region; pmm_alloc keeps
+ * using the start of the regions for page tables and DMA buffers. */
+typedef struct block {
+    uint64_t size;            /* whole block including this header */
+    uint64_t magic_free;      /* HEAP_MAGIC | 1 when free */
+    struct block *next, *prev;
+} block_t;
+#define HEAP_MAGIC 0xA0A0A0A0B0B0B0B0ULL
+static block_t *heap_first;
+static uint64_t heap_size, heap_free;
+
+void heap_init(void) {
+    int best = -1;
+    uint64_t best_len = 0;
+    for (int i = 0; i < region_count; i++) {
+        uint64_t len = regions[i].end - (i == cur_region ? ALIGN_UP(cur_ptr, 4096) : regions[i].base);
+        if (i >= cur_region && len > best_len) { best_len = len; best = i; }
+    }
+    if (best < 0 || best_len < (24ULL << 20)) { kprintf("heap: not enough memory\n"); return; }
+    uint64_t size = best_len - (16ULL << 20);       /* leave 16 MiB for DMA and page tables */
+    if (size > (1536ULL << 20)) size = 1536ULL << 20;
+    size &= ~0xFFFULL;
+    uint64_t base = regions[best].end - size;
+    regions[best].end = base;
+    heap_first = phys_to_virt(base);
+    heap_first->size = size;
+    heap_first->magic_free = HEAP_MAGIC | 1;
+    heap_first->next = heap_first->prev = 0;
+    heap_size = heap_free = size;
+    kprintf("heap: %lu MiB at %lx\n", size >> 20, base);
+}
+
+uint64_t heap_free_bytes(void) { return heap_free; }
+uint64_t heap_total_bytes(void) { return heap_size; }
+
+void *kmalloc(size_t bytes) {
+    if (!heap_first) return 0;
+    uint64_t need = ALIGN_UP(bytes + sizeof(block_t), 16);
+    for (block_t *b = heap_first; b; b = b->next) {
+        if (b->magic_free != (HEAP_MAGIC | 1) || b->size < need) continue;
+        if (b->size - need >= sizeof(block_t) + 64) {     /* split */
+            block_t *n = (block_t *)((uint8_t *)b + need);
+            n->size = b->size - need;
+            n->magic_free = HEAP_MAGIC | 1;
+            n->next = b->next; n->prev = b;
+            if (b->next) b->next->prev = n;
+            b->next = n;
+            b->size = need;
+        }
+        b->magic_free = HEAP_MAGIC;
+        heap_free -= b->size;
+        return b + 1;
+    }
+    kprintf("heap: out of memory (wanted %lu bytes, %lu free)\n", (uint64_t)bytes, heap_free);
+    return 0;
+}
+
+void *kzalloc(size_t bytes) {
+    void *p = kmalloc(bytes);
+    if (p) memset(p, 0, bytes);
+    return p;
+}
+
+void *kalloc(size_t bytes) { return kzalloc(bytes); }
+
+void kfree(void *p) {
+    if (!p) return;
+    block_t *b = (block_t *)p - 1;
+    if (b->magic_free != HEAP_MAGIC) { kprintf("heap: bad free %p\n", p); return; }
+    b->magic_free = HEAP_MAGIC | 1;
+    heap_free += b->size;
+    if (b->next && b->next->magic_free == (HEAP_MAGIC | 1)) {   /* merge with next */
+        block_t *n = b->next;
+        b->size += n->size;
+        b->next = n->next;
+        if (n->next) n->next->prev = b;
+    }
+    if (b->prev && b->prev->magic_free == (HEAP_MAGIC | 1)) {   /* merge with previous */
+        block_t *pv = b->prev;
+        pv->size += b->size;
+        pv->next = b->next;
+        if (b->next) b->next->prev = pv;
+    }
 }
 
 /* ---- page tables ---- */
@@ -134,6 +215,15 @@ void sleep_ms(uint32_t ms) {
 }
 
 uint64_t uptime_ms(void) { return (rdtsc() - tsc_boot) / tsc_per_ms; }
+
+/* ---- power off: ACPI sleep-state ports used by QEMU and VirtualBox ---- */
+void power_off(void) {
+    kprintf("power off requested\n");
+    outw(0x604, 0x2000);    /* QEMU (q35 / pc with recent machine types) */
+    outw(0xB004, 0x2000);   /* Bochs and older QEMU */
+    outw(0x4004, 0x3400);   /* VirtualBox */
+    sleep_ms(500);
+}
 
 /* ---- reboot: keyboard controller pulse, then triple fault ---- */
 void reboot(void) {

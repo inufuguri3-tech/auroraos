@@ -15,24 +15,24 @@ static int cx0, cy0, cw, ch;   /* card rectangle */
 
 static void card(const char *title, const char *step) {
     draw_gradient(&screen, C_BG_TOP, C_BG_BOT);
-    cw = MIN((int)screen.width - 80, 900);
-    ch = MIN((int)screen.height - 80, 560);
-    cx0 = ((int)screen.width - cw) / 2;
-    cy0 = ((int)screen.height - ch) / 2;
+    cw = MIN(screen.w - 80, 900);
+    ch = MIN(screen.h - 80, 560);
+    cx0 = (screen.w - cw) / 2;
+    cy0 = (screen.h - ch) / 2;
     blend_rect(&screen, cx0 + 6, cy0 + 10, cw, ch, rgb(0, 0, 0), 60);      /* soft shadow */
-    fill_round_rect(&screen, cx0, cy0, cw, ch, 16, C_CARD);
+    fill_round(&screen, cx0, cy0, cw, ch, 16, C_CARD, 255);
     draw_logo(&screen, cx0 + 52, cy0 + 52, 40);
-    draw_text(&screen, cx0 + 90, cy0 + 34, "AuroraOS Setup", C_MUTED, 2);
-    draw_text(&screen, cx0 + 90, cy0 + 56, step, C_MUTED, 2);
-    draw_text(&screen, cx0 + 40, cy0 + 110, title, C_TEXT, 4);
+    text_draw(&screen, F_SEMI, cx0 + 90, cy0 + 32, "AuroraOS Setup", C_MUTED);
+    text_draw(&screen, F_SMALL, cx0 + 90, cy0 + 54, step, C_MUTED);
+    text_draw(&screen, F_TITLE, cx0 + 40, cy0 + 104, title, C_TEXT);
 }
 
-static void text(int x, int y, const char *t, uint32_t c) { draw_text(&screen, cx0 + x, cy0 + y, t, c, 2); }
+static void text(int x, int y, const char *t, uint32_t c) { text_draw(&screen, F_LARGE, cx0 + x, cy0 + y - 2, t, c); }
 
 static void button(int x, int y, const char *label, bool primary) {
-    int w = text_width(label, 2) + 48;
-    fill_round_rect(&screen, cx0 + x, cy0 + y, w, 44, 8, primary ? C_ACCENT : C_LINE);
-    draw_text(&screen, cx0 + x + 24, cy0 + y + 15, label, primary ? rgb(255, 255, 255) : C_TEXT, 2);
+    int w = text_width(F_SEMI, label) + 48;
+    fill_round(&screen, cx0 + x, cy0 + y, w, 44, 8, primary ? C_ACCENT : C_LINE, 255);
+    text_draw(&screen, F_SEMI, cx0 + x + 24, cy0 + y + (44 - font_height(F_SEMI)) / 2, label, primary ? rgb(255, 255, 255) : C_TEXT);
 }
 
 static void footer(const char *hint) {
@@ -59,7 +59,7 @@ static bool screen_welcome(void) {
     text(40, 270, "Tip: in VirtualBox, give the virtual machine a 40 GB hard disk.", C_MUTED);
     button(40, ch - 150, "Install AuroraOS  (Enter)", true);
     button(420, ch - 150, "Cancel  (Esc)", false);
-    footer("Enter: continue    Esc: start without installing");
+    footer("Enter: continue    Esc: try AuroraOS without installing");
     for (;;) {
         int k = kbd_wait();
         if (k == KEY_ENTER) return true;
@@ -87,7 +87,7 @@ static int screen_disks(void) {
         text(40, 180, "Select the disk where AuroraOS will be installed:", C_TEXT);
         for (int i = 0; i < disk_count; i++) {
             int y = 220 + i * 60;
-            if (i == sel) fill_round_rect(&screen, cx0 + 36, cy0 + y - 8, cw - 72, 52, 8, C_SEL);
+            if (i == sel) fill_round(&screen, cx0 + 36, cy0 + y - 8, cw - 72, 52, 8, C_SEL, 255);
             char sz[32], line[96];
             size_str(sz, sizeof sz, disks[i].sectors);
             snprintf(line, sizeof line, "Disk %d   %s", i + 1, disks[i].model);
@@ -113,7 +113,7 @@ static bool screen_confirm(disk_t *d) {
     size_str(sz, sizeof sz, d->sectors);
     snprintf(line, sizeof line, "Disk: %s (%s)", d->model, sz);
     text(40, 190, line, C_TEXT);
-    fill_round_rect(&screen, cx0 + 40, cy0 + 236, cw - 80, 70, 8, rgb(0xfd, 0xe7, 0xe4));
+    fill_round(&screen, cx0 + 40, cy0 + 236, cw - 80, 70, 8, rgb(0xfd, 0xe7, 0xe4), 255);
     text(60, 252, "ALL DATA ON THIS DISK WILL BE ERASED.", C_DANGER);
     text(60, 278, "This cannot be undone.", C_DANGER);
     button(40, ch - 150, "Install now  (Y)", true);
@@ -132,23 +132,24 @@ static void progress(int pct, const char *what) {
     last = pct;
     int bx = cx0 + 40, by = cy0 + 250, bw = cw - 80;
     fill_rect(&screen, bx, by - 50, bw, 40, C_CARD);
-    draw_text(&screen, bx, by - 40, what, C_TEXT, 2);
+    text_draw(&screen, F_LARGE, bx, by - 42, what, C_TEXT);
     char p[16];
     snprintf(p, sizeof p, "%d%%", pct);
-    draw_text(&screen, bx + bw - text_width(p, 2), by - 40, p, C_MUTED, 2);
-    fill_round_rect(&screen, bx, by, bw, 14, 7, C_LINE);
-    if (pct > 0) fill_round_rect(&screen, bx, by, MAX(14, bw * pct / 100), 14, 7, C_ACCENT);
+    text_draw(&screen, F_LARGE, bx + bw - text_width(F_LARGE, p), by - 42, p, C_MUTED);
+    fill_round(&screen, bx, by, bw, 14, 7, C_LINE, 255);
+    if (pct > 0) fill_round(&screen, bx, by, MAX(14, bw * pct / 100), 14, 7, C_ACCENT, 255);
     kprintf("INSTALLER: progress %d%% %s\n", pct, what);
 }
 
-void installer_run(void) {
+bool installer_run(void) {
     kprintf("INSTALLER: starting\n");
+    clip_reset(&screen);
     card("Looking for disks...", "Please wait");
     disk_probe_all();
     kprintf("INSTALLER-READY\n");
 
     for (;;) {
-        if (!screen_welcome()) return;
+        if (!screen_welcome()) { kprintf("INSTALLER: cancelled\n"); return false; }
         int idx;
         for (;;) {
             idx = screen_disks();
@@ -187,4 +188,5 @@ void installer_run(void) {
         wait_enter();
         reboot();
     }
+    return true;
 }

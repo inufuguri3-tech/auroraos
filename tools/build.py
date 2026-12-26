@@ -124,7 +124,22 @@ def limine_hdd_bin(limine):
     return data
 
 
-def make_iso(kernel, limine, iso_path):
+def build_assets():
+    """Fonts, icons and wallpapers (tools/make_assets.py), cached until the script changes."""
+    out = BUILD / "assets.bin"
+    stamp = BUILD / "assets.stamp"
+    script = ROOT / "tools" / "make_assets.py"
+    key = sha256(script)
+    if out.exists() and stamp.exists() and stamp.read_text() == key:
+        print("ASSETS (cached)")
+        return out
+    print("ASSETS", out.name)
+    subprocess.run([sys.executable, str(script), str(out)], check=True)
+    stamp.write_text(key)
+    return out
+
+
+def make_iso(kernel, limine, iso_path, assets):
     import pycdlib
 
     files = {
@@ -135,6 +150,7 @@ def make_iso(kernel, limine, iso_path):
         "/boot/limine/limine-uefi-cd.bin": (limine / "limine-uefi-cd.bin").read_bytes(),
         "/boot/limine/limine-bios-hdd.bin": limine_hdd_bin(limine),
         "/boot/limine/limine-installed.conf": (ROOT / "boot" / "limine-installed.conf").read_bytes(),
+        "/boot/aurora/assets.bin": assets.read_bytes(),
         "/EFI/BOOT/BOOTX64.EFI": (limine / "BOOTX64.EFI").read_bytes(),
     }
     iso = pycdlib.PyCdlib()
@@ -207,9 +223,10 @@ def main():
 
     limine = fetch_limine()
     kernel = build_kernel()
+    assets = build_assets()
     iso_path = OUT / f"AuroraOS-{version()}-amd64.iso"
     print("ISO", iso_path.name)
-    make_iso(kernel, limine, iso_path)
+    make_iso(kernel, limine, iso_path, assets)
     limine_bios_install(limine, iso_path)
     digest = sha256(iso_path)
     (OUT / (iso_path.name + ".sha256")).write_text(f"{digest}  {iso_path.name}\n")

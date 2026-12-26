@@ -63,26 +63,17 @@ const char *cmdline_get(void) {
     return (cmd_req.response && cmd_req.response->cmdline) ? cmd_req.response->cmdline : "";
 }
 
-/* ---- boot screen ---- */
+/* ---- boot splash ---- */
 
-static void boot_screen(const char *mode) {
-    draw_gradient(&screen, rgb(0x0b, 0x1a, 0x3a), rgb(0x1d, 0x4e, 0x7a));
-    int cx = (int)screen.width / 2, cy = (int)screen.height / 2;
-    int logo = (int)screen.height / 6;
-    draw_logo(&screen, cx, cy - logo / 2, logo);
-    const char *title = "AuroraOS";
-    draw_text(&screen, cx - text_width(title, 6) / 2, cy + logo / 2 + 20, title, rgb(255, 255, 255), 6);
-
-    char line[160];
-    snprintf(line, sizeof line, "Kernel %s  |  %s  |  %lu MiB  |  %ux%u",
-             AURORA_VERSION, firmware_name(), mem_usable_mib(), screen.width, screen.height);
-    draw_text(&screen, cx - text_width(line, 2) / 2, cy + logo / 2 + 90, line, rgb(0xc8, 0xd8, 0xf0), 2);
-
-    const char *note = !strcmp(mode, "installed")
-        ? "Running from the hard disk. The desktop arrives in stage (c)."
-        : "Running from the installation disc. The desktop arrives in stage (c).";
-    draw_text(&screen, cx - text_width(note, 2) / 2, (int)screen.height - 40, note, rgb(0x90, 0xa8, 0xc8), 2);
+static void boot_splash(void) {
+    clip_reset(&screen);
+    fill_rect(&screen, 0, 0, screen.w, screen.h, rgb(0x08, 0x10, 0x22));
+    int logo = screen.h / 8;
+    draw_logo(&screen, screen.w / 2, screen.h / 2 - logo / 2, logo);
+    text_draw_center(&screen, F_SUBTITLE, screen.w / 2, screen.h / 2 + logo / 2 + 24, "AuroraOS", rgb(255, 255, 255));
 }
+
+const char *boot_mode_name = "live";
 
 static const char *boot_mode(void) {
     const char *c = cmdline_get();
@@ -102,6 +93,7 @@ void kmain(void) {
     }
     if (!memmap_req.response || !hhdm_req.response) { kprintf("FATAL: no memory map\n"); hcf(); }
     mem_init(memmap_req.response, hhdm_req.response->offset);
+    heap_init();
     timer_init();
 
     if (bl_req.response)
@@ -118,17 +110,25 @@ void kmain(void) {
     kprintf("Framebuffer: %lux%lu, %u bpp\n", fb->width, fb->height, fb->bpp);
 
     collect_bootfiles();
-    kbd_init();
+    const bootfile_t *af = bootfile_find("assets.bin");
+    assets_init(af ? af->data : 0, af ? af->size : 0);
+    boot_splash();
+
+    irq_init();
+    input_init();
 
     const char *mode = boot_mode();
+    boot_mode_name = mode;
     kprintf("Boot mode: %s\n", mode);
-    if (!strcmp(mode, "installer")) installer_run();   /* returns if the user cancels */
+    if (!strcmp(mode, "installer")) installer_run();   /* returns if the user chooses to try AuroraOS */
+    disk_probe_all();   /* no-op if the installer already probed */
 
-    boot_screen(!strcmp(mode, "installer") ? "live" : mode);
     kprintf("AURORAOS-BOOT-OK mode=%s\n", mode);
+    desktop_run();
+    kprintf("FATAL: desktop exited\n");
     for (;;) {
         int k = kbd_poll();
         if (k == KEY_F12) reboot();
-        cpu_pause();
+        cpu_idle();
     }
 }
