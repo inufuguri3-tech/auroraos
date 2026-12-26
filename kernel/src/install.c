@@ -30,6 +30,7 @@ typedef struct node {
     uint8_t *dirbuf;          /* directory contents, built before writing */
 } node_t;
 
+#define USERDATA_BYTES (16u * 1024 * 1024)
 static node_t nodes[16];
 static int nnodes;
 
@@ -188,12 +189,33 @@ bool install_to_disk(disk_t *d, progress_fn progress, char *err, size_t elen) {
     node_t *boot = add_node(root, "boot", true, 0, 0);
     node_t *lim = add_node(boot, "limine", true, 0, 0);
     add_node(lim, "limine-bios.sys", false, bsys->data, (uint32_t)bsys->size);
-    add_node(lim, "limine.conf", false, conf->data, (uint32_t)conf->size);
+    /* the installed boot menu tells the kernel where the user data area is;
+     * the numbers are fixed width so they can be filled in after allocation */
+    static const char key[] = "cmdline: mode=installed";
+    const char *cs = conf->data;
+    const char *at = 0;
+    for (size_t i = 0; i + sizeof key - 1 <= conf->size; i++) if (!memcmp(cs + i, key, sizeof key - 1)) { at = cs + i; break; }
+    if (!at) return fail("the installed boot menu is not in the expected format");
+    size_t pre = (size_t)(at - cs) + sizeof key - 1;
+    static const char ud_fmt[] = " userdata=%010lu:%08u";
+    size_t ud_len = 10 + 10 + 1 + 8;
+    char *newconf = kalloc(conf->size + ud_len + 1);
+    if (!newconf) return fail("out of memory");
+    memcpy(newconf, cs, pre);
+    memset(newconf + pre, ' ', ud_len);
+    memcpy(newconf + pre + ud_len, cs + pre, conf->size - pre);
+    uint32_t newconf_len = (uint32_t)(conf->size + ud_len);
+    add_node(lim, "limine.conf", false, newconf, newconf_len);
     add_node(boot, "kernel.elf", false, kern->data, (uint32_t)kern->size);
     if (assets) {
         node_t *aur = add_node(boot, "aurora", true, 0, 0);
         add_node(aur, "assets.bin", false, assets->data, (uint32_t)assets->size);
     }
+    node_t *boot_aur = 0;
+    for (int i = 0; i < nnodes; i++) if (nodes[i].dir && !strcmp(nodes[i].name, "aurora")) boot_aur = &nodes[i];
+    if (!boot_aur) boot_aur = add_node(boot, "aurora", true, 0, 0);
+    /* space for the user's files and settings: data == NULL means "reserve only" */
+    node_t *ud = add_node(boot_aur, "userdata.bin", false, 0, USERDATA_BYTES);
 
     /* ---- allocate clusters (contiguous, in node order) ---- */
     uint32_t next = 2;
@@ -204,6 +226,15 @@ bool install_to_disk(disk_t *d, progress_fn progress, char *err, size_t elen) {
         next += n->clusters;
     }
     uint32_t used = next - 2;
+
+    {
+        uint64_t ud_lba = PART_START + data_start + (uint64_t)(ud->first_cluster - 2) * spc;
+        uint32_t ud_secs = ud->clusters * spc;
+        char num[32];
+        snprintf(num, sizeof num, ud_fmt, ud_lba, ud_secs);
+        memcpy(newconf + pre, num, ud_len);
+        kprintf("install: user data area at LBA %lu, %u sectors\n", ud_lba, ud_secs);
+    }
 
     /* ---- build directory clusters ---- */
     for (int i = 0; i < nnodes; i++) {
@@ -298,9 +329,11 @@ bool install_to_disk(disk_t *d, progress_fn progress, char *err, size_t elen) {
         node_t *n = &nodes[i];
         uint64_t lba = PART_START + data_start + (uint64_t)(n->first_cluster - 2) * spc;
         uint32_t bytes = n->clusters * csize;
+        if (!n->dir && !n->data) bytes = csize;      /* reserved area: only the header is written */
         uint8_t *buf = kalloc(bytes);
         if (!buf) return fail("out of memory");
-        if (n->dir) memcpy(buf, n->dirbuf, csize);
+        if (!n->dir && !n->data) { memset(buf, 0, bytes); memcpy(buf, "AURUSER0", 8); }
+        else if (n->dir) memcpy(buf, n->dirbuf, csize);
         else memcpy(buf, n->data, n->size);
         if (!disk_write(d, lba, bytes / 512, buf)) return fail("could not copy files to the disk");
         /* verify what was written */

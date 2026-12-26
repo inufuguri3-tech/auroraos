@@ -5,7 +5,11 @@
 #include <stdbool.h>
 #include <stdarg.h>
 
-#define AURORA_VERSION "0.3.0"
+#ifdef AURORA_BUILD
+#define AURORA_VERSION AURORA_BUILD
+#else
+#define AURORA_VERSION "dev"
+#endif
 
 /* ---- port I/O and CPU helpers ---- */
 static inline void outb(uint16_t port, uint8_t v) { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(port)); }
@@ -76,6 +80,8 @@ uint64_t uptime_ms(void);
 /* ---- rtc.c ---- */
 typedef struct { int year, month, day, hour, minute, second, weekday; } datetime_t;
 void rtc_read(datetime_t *t);
+void rtc_read_local(datetime_t *t);         /* with the time-zone offset from the settings */
+extern int rtc_offset_min;
 int days_in_month(int year, int month);
 int weekday_of(int year, int month, int day);   /* 0 = Sunday */
 
@@ -90,6 +96,8 @@ void pci_write32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off, uint32_t v);
 int pci_scan(pci_dev_t *out, int max);
 uint64_t pci_bar(const pci_dev_t *d, int bar, bool *is_io);
 void pci_enable_busmaster(const pci_dev_t *d);
+bool pci_find(uint16_t vendor, uint16_t device, pci_dev_t *out);
+bool pci_find_class(uint8_t cls, uint8_t sub, pci_dev_t *out);
 
 /* ---- input.c (PS/2 keyboard and mouse) ---- */
 enum {
@@ -99,7 +107,7 @@ enum {
     KEY_F10, KEY_F11, KEY_F12, KEY_SUPER, KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_CAPS, KEY_MENU,
 };
 enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
-enum { EV_NONE, EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_MOVE, EV_MOUSE_DOWN, EV_MOUSE_UP };
+enum { EV_NONE, EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_MOVE, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_MOUSE_WHEEL };
 enum { BTN_LEFT = 1, BTN_RIGHT = 2, BTN_MIDDLE = 4 };
 typedef struct {
     int type;
@@ -161,6 +169,7 @@ void blend_rect(surface_t *s, int x, int y, int w, int h, uint32_t c, uint8_t al
 void fill_round(surface_t *s, int x, int y, int w, int h, int r, uint32_t c, uint8_t alpha);
 void stroke_round(surface_t *s, int x, int y, int w, int h, int r, uint32_t c, uint8_t alpha);
 void fill_circle(surface_t *s, int cx, int cy, int r, uint32_t c, uint8_t alpha);
+void stroke_circle(surface_t *s, int cx, int cy, int r, int width, uint32_t c, uint8_t alpha);
 void shadow_round(surface_t *s, int x, int y, int w, int h, int r, int spread, uint8_t strength);
 void acrylic_round(surface_t *s, const surface_t *blur, int x, int y, int w, int h, int r, uint32_t tint, uint8_t alpha);
 void blit(surface_t *d, const surface_t *src, int sx, int sy, int w, int h, int dx, int dy);
@@ -180,6 +189,8 @@ bool assets_init(const void *data, uint64_t size);
 bool assets_loaded(void);
 const asset_t *asset_find(const char *name);
 surface_t *asset_decode_image(const char *name);      /* QOI or RGBA -> new surface */
+surface_t *qoi_decode_mem(const uint8_t *data, uint32_t size);
+uint8_t *qoi_encode(const surface_t *s, uint32_t *out_size);   /* kmalloc'd */
 int text_draw(surface_t *s, int font, int x, int y, const char *t, uint32_t color);
 int text_draw_fit(surface_t *s, int font, int x, int y, int maxw, const char *t, uint32_t color);
 void text_draw_center(surface_t *s, int font, int cx, int y, const char *t, uint32_t color);

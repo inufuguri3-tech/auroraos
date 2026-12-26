@@ -387,6 +387,11 @@ static void client_hover(window_t *w, int lx, int ly) {
 
 bool wm_mouse(event_t *ev) {
     int x = ev->x, y = ev->y;
+    if (ev->type == EV_MOUSE_WHEEL) {
+        window_t *w = window_at(x, y);
+        if (w && w->mouse && y - w->y >= TITLE_H) w->mouse(w, ev, x - w->x, y - w->y - TITLE_H);
+        return w != 0;
+    }
     if (ev->type == EV_MOUSE_MOVE) {
         if (drag_mode == DRAG_MOVE && drag_win) {
             window_t *w = drag_win;
@@ -520,6 +525,8 @@ void desktop_run(void) {
     backbuf = surface_new(scr_w, scr_h);
     if (!backbuf) { kprintf("DESKTOP: no memory for the back buffer\n"); return; }
     mouse_x = scr_w / 2; mouse_y = scr_h / 2;
+    vfs_init();
+    audio_init();
     theme_apply();
     shell_init();
     kprintf("DESKTOP: started %dx%d, heap free %lu MiB\n", scr_w, scr_h, heap_free_bytes() >> 20);
@@ -548,6 +555,9 @@ void desktop_run(void) {
             desktop_icons_mouse(&ev);
         }
         shell_tick();
+        for (int i = 0; i < nwin; i++) if (zorder[i]->tick) zorder[i]->tick(zorder[i]);
+        vfs_tick();
+        audio_pump();
         if (full_dirty) compose();
         else update_cursor();
         if (!input_pending()) cpu_idle();

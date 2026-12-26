@@ -123,7 +123,7 @@ class Archive:
 
 # ---------------------------------------------------------------- fonts
 
-EXTRA = "\u2022\u2026\u00b0\u00b7\u2190\u2192\u00a9\u2013\u2014\u2122"
+EXTRA = "\u2022\u2026\u00b0\u00b7\u2190\u2192\u00a9\u2013\u2014\u2122\u00b2\u00f7\u00d7\u221a\u00b1"
 
 
 def font_blob(ttf, px, chars):
@@ -383,10 +383,52 @@ def icon_info(n):
     return im
 
 
+def icon_doc(n):
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    u = n / 32
+    d = ImageDraw.Draw(im)
+    d.polygon([(7 * u, 2 * u), (20 * u, 2 * u), (26 * u, 8 * u), (26 * u, 30 * u), (7 * u, 30 * u)], fill=hexc("ffffff"))
+    d.polygon([(20 * u, 2 * u), (26 * u, 8 * u), (20 * u, 8 * u)], fill=hexc("c9d3df"))
+    d.line([(7 * u, 2 * u), (20 * u, 2 * u), (26 * u, 8 * u), (26 * u, 30 * u), (7 * u, 30 * u), (7 * u, 2 * u)], fill=hexc("aab6c6"), width=max(1, int(0.8 * u)))
+    for i, wdt in enumerate((12, 14, 10, 13, 8)):
+        y = 12 * u + i * 3.4 * u
+        d.rounded_rectangle([10.5 * u, y, (10.5 + wdt) * u, y + 1.4 * u], 0.7 * u, fill=hexc("8fa0b6"))
+    return im
+
+
+def icon_paint(n):
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    u = n / 32
+    pal = shape_mask(n, lambda d: (d.ellipse([2 * u, 4 * u, 30 * u, 28 * u], fill=255), d.ellipse([18 * u, 17 * u, 25 * u, 24 * u], fill=0)))
+    paste_grad(im, pal, hexc("fde8c8"), hexc("f1c48e"), 45)
+    d = ImageDraw.Draw(im)
+    for (x, y), c in zip([(8, 10), (14, 7.5), (21, 9), (7.5, 17)], ["ef4444", "3b82f6", "22c55e", "f59e0b"]):
+        d.ellipse([x * u, y * u, (x + 4.2) * u, (y + 4.2) * u], fill=hexc(c))
+    return im
+
+
+def icon_clock(n):
+    im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    u = n / 32
+    c = shape_mask(n, lambda d: d.ellipse([2 * u, 2 * u, 30 * u, 30 * u], fill=255))
+    paste_grad(im, c, hexc("5b6b85"), hexc("27324a"), 45)
+    d = ImageDraw.Draw(im)
+    d.ellipse([4.5 * u, 4.5 * u, 27.5 * u, 27.5 * u], fill=hexc("f8fafc"))
+    for i in range(12):
+        a = i * math.pi / 6
+        r0, r1 = (8.6, 10.6) if i % 3 else (7.6, 10.6)
+        d.line([(16 * u + r0 * u * math.cos(a), 16 * u + r0 * u * math.sin(a)), (16 * u + r1 * u * math.cos(a), 16 * u + r1 * u * math.sin(a))], fill=hexc("475569"), width=max(1, int(0.9 * u)))
+    d.line([(16 * u, 16 * u), (16 * u, 8.5 * u)], fill=hexc("1e293b"), width=max(1, int(1.6 * u)))
+    d.line([(16 * u, 16 * u), (21.5 * u, 19 * u)], fill=hexc("1e293b"), width=max(1, int(1.6 * u)))
+    d.ellipse([14.6 * u, 14.6 * u, 17.4 * u, 17.4 * u], fill=hexc("3b82f6"))
+    return im
+
+
 ICONS = {
     "files": icon_files, "browser": icon_browser, "notes": icon_notes, "terminal": icon_terminal,
     "calculator": icon_calculator, "photos": icon_photos, "media": icon_media, "settings": icon_settings,
     "store": icon_store, "start": icon_start, "pc": icon_pc, "trash": icon_trash, "info": icon_info,
+    "folder": icon_files, "doc": icon_doc, "paint": icon_paint, "clock": icon_clock,
 }
 
 
@@ -497,6 +539,60 @@ def glyph(name, n):
         d.ellipse([4.5 * u, 4.5 * u, 7.5 * u, 7.5 * u], fill=255)
         d.ellipse([8.5 * u, 4 * u, 11.5 * u, 7 * u], fill=255)
         d.ellipse([4 * u, 8.5 * u, 7 * u, 11.5 * u], fill=255)
+    elif name == "play":
+        d.polygon([(4.5 * u, 2.5 * u), (13.5 * u, 8 * u), (4.5 * u, 13.5 * u)], fill=255)
+    elif name == "pause":
+        d.rounded_rectangle([3.5 * u, 2.5 * u, 6.5 * u, 13.5 * u], 0.8 * u, fill=255)
+        d.rounded_rectangle([9.5 * u, 2.5 * u, 12.5 * u, 13.5 * u], 0.8 * u, fill=255)
+    elif name == "next":
+        d.polygon([(2.5 * u, 3 * u), (10 * u, 8 * u), (2.5 * u, 13 * u)], fill=255)
+        d.rounded_rectangle([11 * u, 3 * u, 13.5 * u, 13 * u], 0.6 * u, fill=255)
+    elif name == "prev":
+        d.polygon([(13.5 * u, 3 * u), (6 * u, 8 * u), (13.5 * u, 13 * u)], fill=255)
+        d.rounded_rectangle([2.5 * u, 3 * u, 5 * u, 13 * u], 0.6 * u, fill=255)
+    elif name in ("arrow_left", "arrow_right", "arrow_up"):
+        d.line([(2.5 * u, 8 * u), (13.5 * u, 8 * u)], fill=255, width=w)
+        d.line([(7 * u, 3.5 * u), (2.5 * u, 8 * u), (7 * u, 12.5 * u)], fill=255, width=w, joint="curve")
+        if name == "arrow_right":
+            m = m.transpose(Image.FLIP_LEFT_RIGHT)
+        elif name == "arrow_up":
+            m = m.transpose(Image.ROTATE_270)
+    elif name == "refresh":
+        d.arc([2.5 * u, 2.5 * u, 13.5 * u, 13.5 * u], 320, 270, fill=255, width=w)
+        d.polygon([(8 * u, 0.5 * u), (11.5 * u, 2.9 * u), (8 * u, 5.3 * u)], fill=255)
+    elif name == "home":
+        d.polygon([(8 * u, 1.5 * u), (15 * u, 8 * u), (13 * u, 8 * u), (13 * u, 14.5 * u), (3 * u, 14.5 * u), (3 * u, 8 * u), (1 * u, 8 * u)], fill=255)
+        d.rectangle([6.5 * u, 9.5 * u, 9.5 * u, 14.5 * u], fill=0)
+    elif name == "trash":
+        d.line([(2 * u, 4 * u), (14 * u, 4 * u)], fill=255, width=w)
+        d.line([(6 * u, 4 * u), (6 * u, 2 * u), (10 * u, 2 * u), (10 * u, 4 * u)], fill=255, width=w)
+        d.polygon([(3.5 * u, 5 * u), (12.5 * u, 5 * u), (11.7 * u, 14.5 * u), (4.3 * u, 14.5 * u)], outline=255, width=w)
+    elif name == "pencil":
+        d.polygon([(11 * u, 1.5 * u), (14.5 * u, 5 * u), (5 * u, 14.5 * u), (1.5 * u, 14.5 * u), (1.5 * u, 11 * u)], outline=255, width=w)
+        d.line([(9 * u, 3.5 * u), (12.5 * u, 7 * u)], fill=255, width=w)
+    elif name == "save":
+        d.rounded_rectangle([2 * u, 2 * u, 14 * u, 14 * u], 1.5 * u, outline=255, width=w)
+        d.rectangle([5 * u, 2 * u, 11 * u, 6 * u], fill=255)
+        d.rounded_rectangle([4.5 * u, 9 * u, 11.5 * u, 14 * u], 0.5 * u, outline=255, width=w)
+    elif name == "folder_add":
+        d.polygon([(1.5 * u, 3 * u), (6 * u, 3 * u), (7.5 * u, 4.5 * u), (14.5 * u, 4.5 * u), (14.5 * u, 13.5 * u), (1.5 * u, 13.5 * u)], outline=255, width=w)
+        d.line([(8 * u, 6.5 * u), (8 * u, 11.5 * u)], fill=255, width=w)
+        d.line([(5.5 * u, 9 * u), (10.5 * u, 9 * u)], fill=255, width=w)
+    elif name == "doc_add":
+        d.polygon([(3 * u, 1.5 * u), (10 * u, 1.5 * u), (13 * u, 4.5 * u), (13 * u, 14.5 * u), (3 * u, 14.5 * u)], outline=255, width=w)
+        d.line([(8 * u, 6 * u), (8 * u, 11.5 * u)], fill=255, width=w)
+        d.line([(5.3 * u, 8.7 * u), (10.7 * u, 8.7 * u)], fill=255, width=w)
+    elif name == "eraser":
+        d.polygon([(9 * u, 2 * u), (14.5 * u, 7.5 * u), (8 * u, 14 * u), (5 * u, 14 * u), (1.5 * u, 10.5 * u)], outline=255, width=w)
+        d.line([(5.5 * u, 6 * u), (11 * u, 11.5 * u)], fill=255, width=w)
+    elif name == "list":
+        for i in range(3):
+            d.ellipse([1.5 * u, (3 + 4.5 * i) * u - 1, 3.5 * u, (5 + 4.5 * i) * u - 1], fill=255)
+            d.line([(5.5 * u, (4 + 4.5 * i) * u), (14.5 * u, (4 + 4.5 * i) * u)], fill=255, width=w)
+    elif name == "stopwatch":
+        d.ellipse([2.5 * u, 3.5 * u, 13.5 * u, 14.5 * u], outline=255, width=w)
+        d.line([(6.5 * u, 1.5 * u), (9.5 * u, 1.5 * u)], fill=255, width=w)
+        d.line([(8 * u, 9 * u), (8 * u, 5.5 * u)], fill=255, width=w)
     elif name == "info":
         d.ellipse([1.5 * u, 1.5 * u, 14.5 * u, 14.5 * u], outline=255, width=w)
         d.ellipse([7.1 * u, 4 * u, 8.9 * u, 5.8 * u], fill=255)
@@ -508,7 +604,9 @@ def glyph(name, n):
 
 GLYPHS = ["search", "globe", "wifi", "volume", "mute", "bell", "power", "lock", "restart", "sun", "moon",
           "airplane", "nightlight", "focus", "gear", "chevron_right", "chevron_left", "chevron_up", "close",
-          "minimize", "maximize", "restore", "user", "check", "apps", "plus", "display", "brush", "info"]
+          "minimize", "maximize", "restore", "user", "check", "apps", "plus", "display", "brush", "info",
+          "play", "pause", "next", "prev", "arrow_left", "arrow_right", "arrow_up", "refresh", "home", "trash",
+          "pencil", "save", "folder_add", "doc_add", "eraser", "list", "stopwatch"]
 
 
 # ---------------------------------------------------------------- wallpapers
@@ -595,6 +693,60 @@ def avatar(n):
     return im.resize((n, n), Image.LANCZOS)
 
 
+# ---------------------------------------------------------------- sample photos (procedural)
+
+def photo_lake(W=1280, H=800):
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    t = yy / H
+    sky = np.stack([255 - 90 * t, 150 - 40 * t, 110 + 60 * t], -1)          # orange to violet
+    horizon = 0.56
+    hills = horizon - 0.07 * np.exp(-((xx / W - 0.28) ** 2) / 0.02) - 0.05 * np.exp(-((xx / W - 0.75) ** 2) / 0.03)
+    img = sky.copy()
+    sun = np.exp(-(((xx - W * 0.62) / (W * 0.035)) ** 2 + ((yy - H * 0.47) / (W * 0.035)) ** 2))
+    img += sun[..., None] * np.array([60, 70, 40])
+    land = (t > hills) & (t < horizon)
+    img[land] = np.array([58, 40, 70])
+    water = t >= horizon
+    my = (2 * horizon * H - yy).clip(0, H - 1).astype(int)
+    refl = img[my, xx.astype(int)] * 0.75 + np.array([10, 15, 35])
+    ripple = 0.92 + 0.08 * np.sin(yy * 0.9 + np.sin(xx * 0.02) * 3)
+    img[water] = (refl * ripple[..., None])[water]
+    return Image.fromarray(img.clip(0, 255).astype(np.uint8), "RGB")
+
+
+def photo_dunes(W=1280, H=800):
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    t = yy / H
+    img = np.stack([120 + 100 * t, 170 + 50 * t, 230 - 10 * t], -1)
+    for k, (base, amp, freq, col) in enumerate([(0.55, 0.06, 1.3, (226, 170, 110)), (0.68, 0.07, 1.9, (210, 145, 90)), (0.82, 0.05, 2.6, (190, 120, 75))]):
+        edge = base + amp * np.sin(2 * np.pi * freq * xx / W + k * 1.7) + 0.02 * np.sin(2 * np.pi * 5.1 * xx / W + k)
+        m = t > edge
+        shade = 0.82 + 0.18 * np.cos(2 * np.pi * freq * xx / W + k * 1.7 + 0.9)
+        img[m] = (np.array(col)[None, None, :] * shade[..., None])[m]
+    return Image.fromarray(img.clip(0, 255).astype(np.uint8), "RGB")
+
+
+def photo_city(W=1280, H=800, seed=3):
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    t = yy / H
+    img = np.stack([20 + 40 * t, 24 + 30 * t, 60 + 50 * t], -1)
+    x = 0
+    while x < W:
+        bw = int(rng.integers(40, 110)); bh = int(rng.integers(int(H * 0.2), int(H * 0.7)))
+        top = H - bh
+        img[top:, x:x + bw] = np.array([18, 20, 34]) + rng.integers(0, 12)
+        for wy in range(top + 12, H - 10, 18):
+            for wx in range(x + 8, x + bw - 8, 14):
+                if rng.random() < 0.45:
+                    c = np.array([255, 214, 140]) if rng.random() < 0.8 else np.array([160, 210, 255])
+                    img[wy:wy + 8, wx:wx + 6] = c * (0.6 + 0.4 * rng.random())
+        x += bw + int(rng.integers(2, 10))
+    stars = rng.random((H, W)) > 0.9993
+    img[stars & (t < 0.4)] = 230
+    return Image.fromarray(img.clip(0, 255).astype(np.uint8), "RGB")
+
+
 # ---------------------------------------------------------------- main
 
 def build(out_path):
@@ -615,6 +767,9 @@ def build(out_path):
         ar.add(f"wall/{theme}", T_QOI, qoi_encode(w), *w.size)
         blur = w.resize((480, 300), Image.BILINEAR).filter(ImageFilter.GaussianBlur(10))
         ar.add(f"wallblur/{theme}", T_QOI, qoi_encode(blur), *blur.size)
+    for name, fn in (("lake", photo_lake), ("dunes", photo_dunes), ("city", photo_city)):
+        ph = fn()
+        ar.add(f"photo/{name}", T_QOI, qoi_encode(ph), *ph.size)
     ar.add("license/inter", T_MASK, inter["LICENSE"], len(inter["LICENSE"]), 1)
     data = ar.bytes()
     Path(out_path).write_bytes(data)
@@ -635,6 +790,7 @@ if __name__ == "__main__":
             m = glyph(g, 20)
             sheet.paste((30, 36, 48, 255), (8 + (i % 40) * 26, 64 + (i // 40) * 28), m)
         sheet.save(prev / "icons.png")
+        photo_lake().save(prev / "photo-lake.png"); photo_dunes().save(prev / "photo-dunes.png"); photo_city().save(prev / "photo-city.png")
         print("preview written to", prev)
     else:
         build(out)

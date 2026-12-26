@@ -7,7 +7,8 @@ extern volatile uint32_t kbd_head, kbd_tail, mouse_head, mouse_tail;
 bool mouse_present;
 static int mods;
 static bool e0;
-static uint8_t mpkt[3];
+static uint8_t mpkt[4];
+static int mpkt_len = 3;          /* 4 with a scroll wheel (IntelliMouse) */
 static int mlen;
 static int mbuttons;
 
@@ -74,12 +75,19 @@ void input_init(void) {
     ctl_cmd(0x60);
     wait_write();
     outb(0x60, cfg);
-    mouse_present = mouse_cmd(0xF6) == 0 && mouse_cmd(0xF4) == 0;
+    mouse_present = mouse_cmd(0xF6) == 0;
+    if (mouse_present) {
+        /* the IntelliMouse "knock": sample rates 200, 100, 80, then ask for the ID */
+        static const uint8_t rates[3] = { 200, 100, 80 };
+        for (int i = 0; i < 3; i++) { mouse_cmd(0xF3); mouse_cmd(rates[i]); }
+        if (mouse_cmd(0xF2) == 0 && wait_read()) { uint8_t id = inb(0x60); if (id == 3 || id == 4) mpkt_len = 4; }
+        mouse_present = mouse_cmd(0xF4) == 0;
+    }
     for (int i = 0; i < 64 && (inb(0x64) & 1); i++) (void)inb(0x60);
     kbd_head = kbd_tail = mouse_head = mouse_tail = 0;
     mods = 0; e0 = false; mlen = 0; mbuttons = 0;
     ev_head = ev_tail = 0;
-    kprintf("input: PS/2 keyboard ready, mouse %s\n", mouse_present ? "ready" : "not found");
+    kprintf("input: PS/2 keyboard ready, mouse %s%s\n", mouse_present ? "ready" : "not found", mpkt_len == 4 ? " (wheel)" : "");
     if (irq_enabled) __asm__ volatile("sti");
 }
 
@@ -148,7 +156,7 @@ static void kbd_byte(uint8_t sc) {
 static void mouse_byte(uint8_t b) {
     if (mlen == 0 && !(b & 0x08)) return;    /* resynchronise on the "always 1" bit */
     mpkt[mlen++] = b;
-    if (mlen < 3) return;
+    if (mlen < mpkt_len) return;
     mlen = 0;
     uint8_t f = mpkt[0];
     if (f & 0xC0) return;                    /* overflow: drop the packet */
@@ -169,6 +177,13 @@ static void mouse_byte(uint8_t b) {
         }
     }
     mbuttons = nb;
+    if (mpkt_len == 4 && (mpkt[3] & 0x0F)) {
+        int z = mpkt[3] & 0x0F;
+        if (z & 8) z -= 16;
+        event_t e = { 0 };
+        e.type = EV_MOUSE_WHEEL; e.dy = z; e.mods = mods;
+        ev_push(&e);
+    }
 }
 
 void input_pump(void) {

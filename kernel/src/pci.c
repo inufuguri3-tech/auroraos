@@ -50,7 +50,23 @@ uint64_t pci_bar(const pci_dev_t *d, int bar, bool *is_io) {
 
 void pci_enable_busmaster(const pci_dev_t *d) {
     uint32_t cmd = pci_read32(d->bus, d->dev, d->fn, 0x04);
-    cmd |= 0x06;           /* memory space + bus master */
+    cmd |= 0x07;           /* I/O space + memory space + bus master */
     cmd &= ~(1u << 10);    /* interrupts stay enabled at the device; we poll */
     pci_write32(d->bus, d->dev, d->fn, 0x04, cmd);
+}
+
+bool pci_find(uint16_t vendor, uint16_t device, pci_dev_t *out) {
+    static pci_dev_t devs[64];
+    int n = pci_scan(devs, 64);
+    for (int i = 0; i < n; i++)
+        if (devs[i].vendor == vendor && devs[i].device == device) { *out = devs[i]; return true; }
+    return false;
+}
+
+bool pci_find_class(uint8_t cls, uint8_t sub, pci_dev_t *out) {
+    static pci_dev_t devs[64];
+    int n = pci_scan(devs, 64);
+    for (int i = 0; i < n; i++)
+        if (devs[i].class_code == cls && devs[i].subclass == sub) { *out = devs[i]; return true; }
+    return false;
 }

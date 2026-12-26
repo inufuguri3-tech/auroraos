@@ -26,6 +26,11 @@ typedef struct {
     int volume;           /* 0..100 */
     bool dnd;             /* focus / do not disturb */
     bool airplane;
+    int tz_min;           /* time-zone offset from UTC in minutes */
+    uint32_t installed;   /* bit mask of optional apps added from the Store */
+    bool clock24;
+    char wallpaper[96];   /* path of a picture used as the wallpaper, or empty */
+    int reserved[8];
 } settings_t;
 
 extern theme_t T;
@@ -63,7 +68,10 @@ struct window {
     void (*mouse)(window_t *w, const event_t *ev, int lx, int ly);
     void (*key)(window_t *w, const event_t *ev);
     void (*closed)(window_t *w);
+    void (*tick)(window_t *w);          /* called about every 10 ms, for clocks and animations */
     void *state;
+    uint64_t last_click_ms;             /* for double-click detection in apps */
+    int last_click_hit;
 };
 
 extern int scr_w, scr_h, mouse_x, mouse_y;
@@ -114,6 +122,8 @@ typedef struct {
     const char *id, *name, *icon, *keywords;
     bool pinned;
     void (*launch)(void);
+    bool optional;                 /* installed from the Store */
+    const char *desc;
 } app_t;
 extern const app_t apps[];
 extern const int app_count;
@@ -122,3 +132,87 @@ void app_launch(const char *id);
 typedef struct { const char *app; uint64_t when; } recent_t;
 extern recent_t recents[6];
 extern int recent_count;
+
+/* ---- file system in memory (vfs.c) ---- */
+typedef struct vnode vnode_t;
+struct vnode {
+    char name[64];
+    bool dir, rom;               /* rom: contents point into assets.bin */
+    char rom_name[40];
+    uint8_t *data;
+    uint32_t size;
+    datetime_t mtime;
+    vnode_t *parent, *child, *next;
+};
+void vfs_init(void);
+void vfs_tick(void);
+void vfs_flush(void);                       /* saves now if anything changed */
+bool vfs_save(void);
+void vfs_touch(void);
+bool vfs_persistent(void);
+uint64_t vfs_capacity(void);
+uint64_t vfs_used_bytes(vnode_t *n);
+vnode_t *vfs_root(void);
+vnode_t *vfs_lookup(const char *path, vnode_t *cwd);
+vnode_t *vfs_child(vnode_t *dir, const char *name);
+vnode_t *vfs_create(vnode_t *dir, const char *name, bool isdir);
+bool vfs_write(vnode_t *f, const void *data, uint32_t size);
+void vfs_delete(vnode_t *n);
+bool vfs_move(vnode_t *n, vnode_t *dir, const char *newname);
+bool vfs_trash(vnode_t *n);
+bool vfs_is_inside(vnode_t *n, vnode_t *dir);
+void vfs_path(vnode_t *n, char *buf, size_t len);
+const char *vfs_ext(const char *name);
+int vfs_count(vnode_t *dir);
+void open_path(vnode_t *n);
+
+/* ---- app entry points used across apps ---- */
+void files_open_at(vnode_t *dir);
+void notes_open(vnode_t *f);
+void photos_open(vnode_t *f);
+void media_open(vnode_t *f);
+void browser_open(const char *url);
+bool app_installed(const char *id);
+void app_set_installed(const char *id, bool on);
+
+/* ---- small UI toolkit (ui.c) ---- */
+typedef struct { char buf[256]; int len, cur; bool all; } textfield_t;   /* all: whole text selected */
+void tf_set(textfield_t *t, const char *s);
+bool tf_key(textfield_t *t, const event_t *ev);      /* true if the text or caret changed */
+void tf_draw(surface_t *s, textfield_t *t, int font, int x, int y, int w, int h, bool focused, const char *placeholder);
+void ui_scrollbar(surface_t *s, int x, int y, int h, int content, int view, int offset);
+int text_draw_mono(surface_t *s, int font, int x, int y, const char *t, int n, uint32_t color);
+int mono_cell(int font);
+void ui_icon_button(surface_t *s, int x, int y, int w, int h, const char *glyph, bool hover, bool press, bool enabled);
+const char *file_icon(vnode_t *n);
+void fmt_size(char *b, size_t n, uint64_t bytes);
+
+/* ---- sound (ac97.c, synth.c) ---- */
+bool audio_init(void);
+bool audio_present(void);
+void audio_pump(void);                       /* refills the playback buffers */
+typedef int (*audio_source_t)(int16_t *stereo, int frames);   /* returns frames written, 0 = end */
+void audio_play(audio_source_t src);
+void audio_stop(void);
+bool audio_playing(void);
+uint32_t audio_rate(void);
+typedef struct tune tune_t;
+tune_t *tune_parse(const char *text, uint32_t len);
+void tune_free(tune_t *t);
+void tune_start(tune_t *t);
+void tune_seek(tune_t *t, uint32_t ms);
+int tune_render(int16_t *stereo, int frames);
+uint32_t tune_length_ms(tune_t *t);
+uint32_t tune_position_ms(void);
+int tune_level(void);                        /* 0..100, for the visualizer */
+const char *tune_title(tune_t *t);
+
+/* ---- extra events ---- */
+void desktop_beep(void);
+
+/* ---- misc shared helpers ---- */
+extern char *clipboard;                      /* kmalloc'd text or 0 */
+void clipboard_set(const char *t, int len);
+void set_wallpaper_path(const char *path);   /* "" = the built-in aurora wallpaper */
+bool is_double_click(window_t *w, int hit);
+void app_power(int action);                  /* 0 lock, 1 restart, 2 shut down */

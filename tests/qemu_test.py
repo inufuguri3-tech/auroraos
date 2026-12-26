@@ -72,7 +72,11 @@ class QMP:
         """qcode: "ret", a combo tuple like ("meta_l", "e"), or "type:text" to type text."""
         if isinstance(qcode, str) and qcode.startswith("type:"):
             for ch in qcode[5:]:
-                self.cmd("send-key", keys=[{"type": "qcode", "data": QCODES.get(ch, ch)}])
+                k = QCODES.get(ch, ch)
+                if isinstance(k, str) and ch.isupper():
+                    k = ("shift", ch.lower())
+                ks = k if isinstance(k, tuple) else (k,)
+                self.cmd("send-key", keys=[{"type": "qcode", "data": x} for x in ks])
                 time.sleep(0.08)
             return
         keys = qcode if isinstance(qcode, (tuple, list)) else [qcode]
@@ -86,21 +90,42 @@ class QMP:
                                                  {"type": "rel", "data": {"axis": "y", "value": sy}}])
             dx, dy = dx - sx, dy - sy
             time.sleep(0.03)
+        if button == "drag":
+            return
         if button:
             for down in (True, False):
                 self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
                 time.sleep(0.1)
 
 
-QCODES = {" ": "spc", "-": "minus", ".": "dot", "/": "slash"}
+    def button(self, down, button="left"):
+        self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
+        time.sleep(0.1)
+
+    def drag(self, path):
+        """Hold the left button while moving through relative steps [(dx, dy), ...]."""
+        self.button(True)
+        for dx, dy in path:
+            self.mouse(dx, dy)
+        self.button(False)
+
+    def at(self, x, y, button="left"):
+        """Move to absolute screen position (x, y) by going to the corner first, then click."""
+        self.mouse(-4000, -4000)
+        self.mouse(x, y, button)
+
+
+QCODES = {" ": "spc", "-": "minus", ".": "dot", "/": "slash", "=": "equal", ",": "comma",
+          "+": ("shift", "equal"), "*": ("shift", "8"), ":": ("shift", "semicolon"), "_": ("shift", "minus"),
+          "!": ("shift", "1"), "\n": "ret"}
 
 
 class VM:
     """One QEMU run. steps: list of (marker_to_wait_for, key_to_press_or_None, screenshot_name_or_None)."""
 
-    def __init__(self, qemu, name, firmware, disk_bus, iso=None, disk=None):
+    def __init__(self, qemu, name, firmware, disk_bus, iso=None, disk=None, wav=None):
         self.qemu, self.name, self.firmware, self.disk_bus = qemu, name, firmware, disk_bus
-        self.iso, self.disk = iso, disk
+        self.iso, self.disk, self.wav = iso, disk, wav
         self.serial = OUTDIR / f"serial-{name}.log"
 
     def args(self, port):
@@ -109,6 +134,8 @@ class VM:
              "-accel", os.environ.get("QEMU_ACCEL", "tcg"),
              "-serial", f"file:{self.serial}", "-display", "none", "-vga", "std",
              "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off", "-no-reboot"]
+        if self.wav:
+            a += ["-audiodev", f"wav,id=snd,path={self.wav}", "-device", "AC97,audiodev=snd"]
         if self.disk:
             a += ["-drive", f"file={self.disk},format=qcow2,if=ide,index=0,media=disk"]
         if self.iso:
@@ -244,6 +271,118 @@ def test_desktop(qemu, iso, fw, bus, timeout):
     return ok
 
 
+def wav_peak(path):
+    """Largest absolute sample in a 16-bit PCM wav file (0 means silence)."""
+    data = Path(path).read_bytes()
+    i = data.find(b"data")
+    if i < 0:
+        return 0
+    pcm = data[i + 8:]
+    peak = 0
+    for k in range(0, len(pcm) - 1, 2):
+        v = int.from_bytes(pcm[k:k + 2], "little", signed=True)
+        if abs(v) > peak:
+            peak = abs(v)
+    return peak
+
+
+def test_apps(qemu, iso, fw, bus, timeout):
+    """Live session with an AC'97 sound card: opens every app and uses it a little."""
+    name = f"apps-{fw}-{bus}"
+    wav = OUTDIR / f"audio-{name}.wav"
+    OUTDIR.mkdir(parents=True, exist_ok=True)
+    wav.unlink(missing_ok=True)
+    vm = VM(qemu, name, fw, bus, iso=iso, wav=wav)
+    steps = [
+        ("INSTALLER: screen=welcome", "esc", None),
+        ("DESKTOP: lock screen", "ret", None),
+        ("DESKTOP: sign-in screen", "ret", None),
+        ("DESKTOP: signed in", None, None),
+    ]
+
+    def app(marker, name_):
+        # every step after the first re-uses the previous marker (no wait), so the
+        # sequence is: Win, type the name, Enter, then wait for the window
+        return [(steps_marker[0], "meta_l", None), (steps_marker[0], "type:" + name_, None),
+                (steps_marker[0], "ret", None), (marker, None, None)]
+
+    steps_marker = ["DESKTOP: signed in"]
+
+    def add_app(marker, name_):
+        steps.extend(app(marker, name_))
+        steps_marker[0] = marker
+
+    def add(marker, key=None, shot=None):
+        if marker is None:
+            marker = steps_marker[0]
+        steps.append((marker, key, shot))
+        steps_marker[0] = marker
+
+    # Notes: type, save as Untitled.txt in Documents
+    add_app("DESKTOP: window opened app=notes", "notes")
+    add(None, "type:Hello from AuroraOS!\n2 + 2 = 4")
+    add(None, ("ctrl", "s"))
+    add(None, "ret")
+    add("NOTES: saved Untitled.txt", None, "1-notes")
+    # Files: Documents shows the new file
+    add(None, ("meta_l", "e"))
+    add("FILES: folder", None, "2-files")
+    # Terminal
+    add_app("DESKTOP: window opened app=terminal", "terminal")
+    add(None, "type:cat Documents/Untitled.txt\n")
+    add("TERM> Hello from AuroraOS!")
+    add(None, "type:sysinfo\n")
+    add("TERMINAL: sysinfo", None, "3-terminal")
+    # Calculator: 12*3+6 = 42
+    add_app("DESKTOP: window opened app=calculator", "calculator")
+    add(None, "type:12*3+6=")
+    add("= 42", None, "4-calculator")
+    # Photos
+    add_app("PHOTOS: opened", "photos")
+    add(None, None, "5-photos")
+    add(None, "right")
+    add("PHOTOS: opened", None, "6-photos-next")
+    # Media player: play the first song for a few seconds
+    add_app("DESKTOP: window opened app=media", "media")
+    add(None, "ret")
+    add("MEDIA: playing", None, None)
+    add(None, lambda q: time.sleep(4), "7-media")
+    # Browser: start page, then a local page by address
+    add_app("BROWSER: aurora://home", "browser")
+    add(None, None, "8-browser")
+    add(None, ("ctrl", "l"))
+    add(None, "type:/Home/Sites/index.html\n")
+    add("BROWSER: file:/Home/Sites/index.html", None, "9-browser-file")
+    # Store: maximize, install Paint and Clock
+    add_app("DESKTOP: window opened app=store", "store")
+    add(None, ("meta_l", "up"))
+    add(None, None, "10-store")
+    add(None, lambda q: q.at(566, 257))
+    add("STORE: paint installed")
+    add(None, lambda q: q.at(1196, 257))
+    add("STORE: clock installed", None, "11-store-installed")
+    # Paint: draw a stroke and fill, save
+    add_app("DESKTOP: window opened app=paint", "paint")
+    add(None, ("meta_l", "up"))
+    add(None, lambda q: (q.at(400, 300, None), q.drag([(40, 10)] * 12 + [(0, 40)] * 5 + [(-40, -10)] * 12)))
+    add(None, ("ctrl", "s"))
+    add("PAINT: saved Drawing 1.qoi", None, "12-paint")
+    # Clock
+    add_app("DESKTOP: window opened app=clock", "clock")
+    add(None, None, "13-clock")
+    # Settings: storage page
+    add_app("DESKTOP: window opened app=settings", "settings")
+    add(None, None, "14-settings")
+    ok, at = vm.run(steps, timeout)
+    if ok:
+        peak = wav_peak(wav) if wav.exists() else 0
+        print(f"  audio peak sample: {peak}")
+        if peak < 1000:
+            ok, at = False, "sound in the recorded wav file"
+    report(name, ok, at, vm)
+    return ok
+
+
 def test_install(qemu, iso, fw, bus, timeout):
     qimg = find_exe("qemu-img")
     disk = OUTDIR / f"disk-{fw}-{bus}.qcow2"
@@ -276,14 +415,58 @@ def test_install(qemu, iso, fw, bus, timeout):
     if ok2 and "fonts ok" not in vm2.log():
         ok2, at2 = False, "assets loaded from the installed disk (fonts ok)"
     report(name2, ok2, at2, vm2)
+    if not ok2:
+        return False
+
+    # persistence: save a note and switch to dark mode, restart from Start,
+    # then boot again and read the note back in the terminal
+    name3 = f"persist-{fw}-{bus}"
+    vm3 = VM(qemu, name3, fw, bus, disk=disk)
+    ok3, at3 = vm3.run([
+        ("VFS: userdata area found (empty)", None, None),
+        ("DESKTOP: lock screen", "ret", None),
+        ("DESKTOP: sign-in screen", "ret", None),
+        ("DESKTOP: signed in", "meta_l", None),
+        ("DESKTOP: start menu open", "type:notes", None),
+        ("DESKTOP: start menu open", "ret", None),
+        ("DESKTOP: window opened app=notes", "type:This note survived a restart.", None),
+        ("DESKTOP: window opened app=notes", ("ctrl", "s"), None),
+        ("DESKTOP: window opened app=notes", "ret", None),
+        ("NOTES: saved Untitled.txt", "meta_l", None),
+        ("DESKTOP: start menu open", "type:dark", None),
+        ("DESKTOP: start menu open", "ret", None),
+        ("DESKTOP: theme dark", None, None),
+        ("VFS: saved", None, "1-before-restart"),
+        ("VFS: saved", "meta_l", None),
+        ("DESKTOP: start menu open", "type:restart", None),
+        ("DESKTOP: start menu open", "ret", None),
+        ("DESKTOP: restarting", None, None),
+    ], timeout)
+    report(name3, ok3, at3, vm3)
+    if not ok3:
+        return False
+    name4 = f"persist2-{fw}-{bus}"
+    vm4 = VM(qemu, name4, fw, bus, disk=disk)
+    ok4, at4 = vm4.run([
+        ("VFS: loaded", None, None),
+        ("DESKTOP: lock screen", None, "1-lock-dark"),
+        ("DESKTOP: lock screen", "ret", None),
+        ("DESKTOP: sign-in screen", "ret", None),
+        ("DESKTOP: signed in", "meta_l", None),
+        ("DESKTOP: start menu open", "type:terminal", None),
+        ("DESKTOP: start menu open", "ret", None),
+        ("DESKTOP: window opened app=terminal", "type:cat Documents/Untitled.txt\n", None),
+        ("TERM> This note survived a restart.", None, "2-note-back"),
+    ], timeout)
+    report(name4, ok4, at4, vm4)
     disk.unlink(missing_ok=True)
-    return ok2
+    return ok4
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("iso")
-    ap.add_argument("--test", choices=["live", "desktop", "install", "all"], default="live")
+    ap.add_argument("--test", choices=["live", "desktop", "apps", "install", "all"], default="live")
     ap.add_argument("--mode", choices=["bios", "uefi", "both"], default="both")
     ap.add_argument("--disk-bus", choices=["ahci", "ide", "both"], default="ahci")
     ap.add_argument("--timeout", type=int, default=240)
@@ -299,6 +482,8 @@ def main():
                 results[f"live-{fw}-{bus}"] = test_live(qemu, iso, fw, bus, a.timeout)
             if a.test in ("desktop", "all"):
                 results[f"desktop-{fw}-{bus}"] = test_desktop(qemu, iso, fw, bus, a.timeout)
+            if a.test in ("apps", "all") and bus == "ahci":
+                results[f"apps-{fw}-{bus}"] = test_apps(qemu, iso, fw, bus, a.timeout)
             if a.test in ("install", "all"):
                 results[f"install+boot-{fw}-{bus}"] = test_install(qemu, iso, fw, bus, a.timeout)
     print("SUMMARY:", ", ".join(f"{k}={'PASS' if v else 'FAIL'}" for k, v in results.items()))

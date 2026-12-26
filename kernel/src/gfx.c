@@ -168,8 +168,49 @@ void stroke_round(surface_t *s, int x, int y, int w, int h, int r, uint32_t c, u
     }
 }
 
+static uint32_t isqrt64(uint64_t v) {
+    uint64_t r = 0, bit = 1ULL << 62;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return (uint32_t)r;
+}
+
+/* anti-aliased disc (r_in < 0) or ring between r_in and r_out, any size */
+static void circle_span(surface_t *s, int cx, int cy, int r_out, int r_in, uint32_t c, uint8_t alpha) {
+    int64_t ro = (int64_t)r_out * 16, ri = (int64_t)r_in * 16;
+    int64_t full_o = (r_out - 1) * (int64_t)(r_out - 1) * 256, full_i = (r_in + 1) * (int64_t)(r_in + 1) * 256;
+    int y0 = MAX(cy - r_out - 1, s->cy0), y1 = MIN(cy + r_out + 1, s->cy1);
+    int x0 = MAX(cx - r_out - 1, s->cx0), x1 = MIN(cx + r_out + 1, s->cx1);
+    for (int y = y0; y < y1; y++) {
+        int64_t dy = (int64_t)(y - cy) * 16 + 8;
+        uint32_t *row = s->px + (size_t)y * s->pitch;
+        for (int x = x0; x < x1; x++) {
+            int64_t dx = (int64_t)(x - cx) * 16 + 8, d2 = dx * dx + dy * dy;
+            int a;
+            if (d2 <= full_o && (r_in < 0 || d2 >= full_i)) a = 255;
+            else {
+                int64_t d = isqrt64((uint64_t)d2);
+                int64_t ao = CLAMP((ro - d + 8) * 255 / 16, 0, 255);
+                int64_t ai = r_in < 0 ? 0 : CLAMP((ri - d + 8) * 255 / 16, 0, 255);
+                a = (int)(ao - ai);
+                if (a <= 0) continue;
+            }
+            row[x] = mix(row[x], c, (unsigned)(a * alpha / 255));
+        }
+    }
+}
+
 void fill_circle(surface_t *s, int cx, int cy, int r, uint32_t c, uint8_t alpha) {
-    fill_round(s, cx - r, cy - r, 2 * r, 2 * r, r, c, alpha);
+    if (r <= MAX_R) fill_round(s, cx - r, cy - r, 2 * r, 2 * r, r, c, alpha);
+    else circle_span(s, cx, cy, r, -1, c, alpha);
+}
+
+void stroke_circle(surface_t *s, int cx, int cy, int r, int width, uint32_t c, uint8_t alpha) {
+    circle_span(s, cx, cy, r, r - width, c, alpha);
 }
 
 /* ---- soft shadows: alpha falls off with the distance to the rounded rect ---- */

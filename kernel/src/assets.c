@@ -75,16 +75,18 @@ const asset_t *asset_find(const char *name) {
 
 /* ---------------- images ---------------- */
 
-static surface_t *qoi_decode(const asset_t *a) {
-    const uint8_t *d = a->data;
-    if (a->size < 22 || memcmp(d, "qoif", 4)) return 0;
+static surface_t *qoi_decode(const asset_t *a) { return qoi_decode_mem(a->data, a->size); }
+
+surface_t *qoi_decode_mem(const uint8_t *d, uint32_t size) {
+    if (!d || size < 22 || memcmp(d, "qoif", 4)) return 0;
     int w = (d[4] << 24) | (d[5] << 16) | (d[6] << 8) | d[7];
     int h = (d[8] << 24) | (d[9] << 16) | (d[10] << 8) | d[11];
+    if (w <= 0 || h <= 0 || (int64_t)w * h > 16 * 1024 * 1024) return 0;
     surface_t *s = surface_new(w, h);
     if (!s) return 0;
     uint32_t index[64] = { 0 };
     uint8_t r = 0, g = 0, b = 0, al = 255;
-    uint32_t pos = 14, end = a->size - 8;
+    uint32_t pos = 14, end = size - 8;
     int run = 0;
     size_t n = (size_t)w * h;
     for (size_t i = 0; i < n; i++) {
@@ -105,6 +107,50 @@ static surface_t *qoi_decode(const asset_t *a) {
         s->px[i] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
     }
     return s;
+}
+
+uint8_t *qoi_encode(const surface_t *s, uint32_t *out_size) {
+    size_t cap = 14 + (size_t)s->w * s->h * 4 + 8;
+    uint8_t *o = kmalloc(cap);
+    if (!o) return 0;
+    size_t p = 0;
+    memcpy(o, "qoif", 4); p = 4;
+    o[p++] = (uint8_t)(s->w >> 24); o[p++] = (uint8_t)(s->w >> 16); o[p++] = (uint8_t)(s->w >> 8); o[p++] = (uint8_t)s->w;
+    o[p++] = (uint8_t)(s->h >> 24); o[p++] = (uint8_t)(s->h >> 16); o[p++] = (uint8_t)(s->h >> 8); o[p++] = (uint8_t)s->h;
+    o[p++] = 3; o[p++] = 0;
+    uint32_t index[64] = { 0 };
+    uint32_t prev = 0xFF000000u;
+    int run = 0;
+    for (int y = 0; y < s->h; y++)
+        for (int x = 0; x < s->w; x++) {
+            uint32_t px = (s->px[(size_t)y * s->pitch + x] & 0xFFFFFF) | 0xFF000000u;
+            bool last = y == s->h - 1 && x == s->w - 1;
+            if (px == prev) {
+                run++;
+                if (run == 62 || last) { o[p++] = (uint8_t)(0xC0 | (run - 1)); run = 0; }
+                continue;
+            }
+            if (run) { o[p++] = (uint8_t)(0xC0 | (run - 1)); run = 0; }
+            uint8_t r = px >> 16, g = px >> 8, b = px, a = 255;
+            int h = (r * 3 + g * 5 + b * 7 + a * 11) % 64;
+            if (index[h] == px) o[p++] = (uint8_t)h;
+            else {
+                index[h] = px;
+                int vr = (int8_t)(r - (uint8_t)(prev >> 16)), vg = (int8_t)(g - (uint8_t)(prev >> 8)), vb = (int8_t)(b - (uint8_t)prev);
+                int vgr = vr - vg, vgb = vb - vg;
+                if (vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2)
+                    o[p++] = (uint8_t)(0x40 | (vr + 2) << 4 | (vg + 2) << 2 | (vb + 2));
+                else if (vgr > -9 && vgr < 8 && vg > -33 && vg < 32 && vgb > -9 && vgb < 8) {
+                    o[p++] = (uint8_t)(0x80 | (vg + 32));
+                    o[p++] = (uint8_t)((vgr + 8) << 4 | (vgb + 8));
+                } else { o[p++] = 0xFE; o[p++] = r; o[p++] = g; o[p++] = b; }
+            }
+            prev = px;
+        }
+    for (int i = 0; i < 7; i++) o[p++] = 0;
+    o[p++] = 1;
+    *out_size = (uint32_t)p;
+    return o;
 }
 
 surface_t *asset_decode_image(const char *name) {

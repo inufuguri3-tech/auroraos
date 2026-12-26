@@ -28,14 +28,15 @@ int memcmp(const void *a, const void *b, size_t n) {
 
 size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 
-/* Minimal vsnprintf: %s %c %d %u %x %lu %ld %lx %llu %llx %p %% with optional width and '0' pad */
+/* Minimal vsnprintf: %s %c %d %u %x %lu %ld %lx %llu %llx %p %% with optional '-', '0' and width */
 int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
     size_t o = 0;
 #define PUT(ch) do { if (o + 1 < size) buf[o] = (ch); o++; } while (0)
     for (; *fmt; fmt++) {
         if (*fmt != '%') { PUT(*fmt); continue; }
         fmt++;
-        char pad = ' '; int width = 0, lng = 0;
+        char pad = ' '; int width = 0, lng = 0; bool left = false;
+        if (*fmt == '-') { left = true; fmt++; }
         if (*fmt == '0') { pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9') width = width * 10 + (*fmt++ - '0');
         while (*fmt == 'l') { lng++; fmt++; }
@@ -59,11 +60,14 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
         }
         if (str) {
             int l = (int)strlen(str);
-            for (int i = l; i < width; i++) PUT(' ');
+            if (!left) for (int i = l; i < width; i++) PUT(' ');
             while (*str) PUT(*str++);
+            if (left) for (int i = l; i < width; i++) PUT(' ');
         } else {
-            for (int i = tl; i < width; i++) PUT(pad);
+            int l = tl;
+            if (!left) for (int i = tl; i < width; i++) PUT(pad);
             while (tl) PUT(tmp[--tl]);
+            if (left) for (int i = l; i < width; i++) PUT(' ');
         }
     }
     if (size) buf[o < size ? o : size - 1] = 0;

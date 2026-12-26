@@ -38,3 +38,20 @@ int weekday_of(int y, int m, int d) {   /* Sakamoto's method, 0 = Sunday */
     if (m < 3) y -= 1;
     return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
 }
+
+int rtc_offset_min;
+
+void rtc_read_local(datetime_t *t) {
+    rtc_read(t);
+    int m = t->hour * 60 + t->minute + rtc_offset_min;
+    int dd = 0;
+    while (m < 0) { m += 1440; dd--; }
+    while (m >= 1440) { m -= 1440; dd++; }
+    t->hour = m / 60; t->minute = m % 60;
+    if (dd > 0) {
+        if (++t->day > days_in_month(t->year, t->month)) { t->day = 1; if (++t->month > 12) { t->month = 1; t->year++; } }
+    } else if (dd < 0) {
+        if (--t->day < 1) { if (--t->month < 1) { t->month = 12; t->year--; } t->day = days_in_month(t->year, t->month); }
+    }
+    t->weekday = weekday_of(t->year, t->month, t->day);
+}

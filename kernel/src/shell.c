@@ -4,7 +4,8 @@
 
 theme_t T;
 settings_t S = { .dark = false, .accent = 0, .transparency = true, .nightlight = false,
-                 .brightness = 100, .volume = 60, .dnd = false, .airplane = false };
+                 .brightness = 100, .volume = 60, .dnd = false, .airplane = false,
+                 .tz_min = 540, .installed = 0, .clock24 = true };
 const uint32_t accent_colors[6] = { 0x2F7DF6, 0x0EA5A0, 0x7C5CF0, 0xE0457B, 0xE8890C, 0x2EA44F };
 const char *accent_names[6] = { "Aurora blue", "Teal", "Violet", "Rose", "Amber", "Green" };
 
@@ -63,9 +64,41 @@ const hit_t *hits_get(const hitlist_t *l, int id) {
 
 /* ------------------------------------------------------------------ theme */
 
+/* a small, heavily blurred copy of an image, for acrylic panels */
+static surface_t *make_blur(const surface_t *src) {
+    int w = 320, h = (int)((int64_t)src->h * 320 / MAX(1, src->w));
+    if (h < 8) h = 8;
+    surface_t *a = surface_new(w, h), *b = surface_new(w, h);
+    if (!a || !b) { surface_free(a); surface_free(b); return 0; }
+    blit_scaled(a, src, 0, 0, w, h);
+    for (int pass = 0; pass < 6; pass++) {
+        surface_t *in = (pass & 1) ? b : a, *out = (pass & 1) ? a : b;
+        bool horiz = pass % 2 == 0;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                unsigned r = 0, g = 0, bl = 0, n = 0;
+                for (int k = -4; k <= 4; k++) {
+                    int xx = horiz ? CLAMP(x + k, 0, w - 1) : x, yy = horiz ? y : CLAMP(y + k, 0, h - 1);
+                    uint32_t c = in->px[yy * w + xx];
+                    r += (c >> 16) & 255; g += (c >> 8) & 255; bl += c & 255; n++;
+                }
+                out->px[y * w + x] = rgb((uint8_t)(r / n), (uint8_t)(g / n), (uint8_t)(bl / n));
+            }
+    }
+    surface_free(b);
+    return a;
+}
+
+void set_wallpaper_path(const char *path) {
+    strlcpy(S.wallpaper, path, sizeof S.wallpaper);
+    theme_apply();
+    vfs_touch();
+}
+
 void theme_apply(void) {
-    static int loaded_dark = -1;
+    static char loaded_key[128];
     T.dark = S.dark;
+    rtc_offset_min = S.tz_min;
     T.accent = accent_colors[CLAMP(S.accent, 0, 5)];
     T.accent_hover = mix(T.accent, S.dark ? rgb(255, 255, 255) : 0, 30);
     T.on_accent = rgb(255, 255, 255);
@@ -87,15 +120,24 @@ void theme_apply(void) {
         T.overlay = rgb(0, 0, 0);
         T.panel_alpha = 205; T.taskbar_alpha = 195; T.hover_alpha = 14;
     }
-    if (loaded_dark != (int)S.dark && scr_w) {
-        loaded_dark = S.dark;
+    char key[128];
+    snprintf(key, sizeof key, "%d|%s", (int)S.dark, S.wallpaper);
+    if (strcmp(key, loaded_key) && scr_w) {
+        strlcpy(loaded_key, key, sizeof loaded_key);
         surface_t *old_w = wall, *old_b = wallblur;
         wall = surface_new(scr_w, scr_h);
         wallblur = surface_new(scr_w, scr_h);
-        const char *wn = S.dark ? "wall/dark" : "wall/light";
-        const char *bn = S.dark ? "wallblur/dark" : "wallblur/light";
-        surface_t *src = asset_decode_image(wn);
-        surface_t *bsrc = asset_decode_image(bn);
+        surface_t *src = 0, *bsrc = 0;
+        if (S.wallpaper[0]) {
+            vnode_t *f = vfs_lookup(S.wallpaper, 0);
+            if (f && !f->dir) src = qoi_decode_mem(f->data, f->size);
+            if (src) bsrc = make_blur(src);
+            else S.wallpaper[0] = 0;
+        }
+        if (!src) {
+            src = asset_decode_image(S.dark ? "wall/dark" : "wall/light");
+            bsrc = asset_decode_image(S.dark ? "wallblur/dark" : "wallblur/light");
+        }
         for (int k = 0; k < 2; k++) {
             surface_t *dst = k ? wallblur : wall, *s = k ? bsrc : src;
             if (!dst) continue;
@@ -107,7 +149,7 @@ void theme_apply(void) {
         }
         surface_free(src); surface_free(bsrc);
         surface_free(old_w); surface_free(old_b);
-        kprintf("DESKTOP: theme %s\n", S.dark ? "dark" : "light");
+        kprintf("DESKTOP: theme %s%s%s\n", S.dark ? "dark" : "light", S.wallpaper[0] ? ", wallpaper " : "", S.wallpaper);
     }
     for (int i = 0; i < wm_count(); i++) wm_invalidate(wm_at(i));
     desktop_dirty();
@@ -198,6 +240,7 @@ static void run_search(void) {
     if (!search[0]) return;
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < app_count && nresults < 16; i++) {
+            if (!app_installed(apps[i].id)) continue;
             bool name = stristr(apps[i].name, search) != 0;
             bool kw = stristr(apps[i].keywords, search) != 0;
             if ((pass == 0 && name) || (pass == 1 && !name && kw)) results[nresults++] = (result_t){ true, i };
@@ -238,8 +281,9 @@ static void do_action(int act) {
     case ACT_PERSONAL: case ACT_NIGHT: case ACT_BRIGHT: app_launch("settings"); break;
     case ACT_ABOUT: app_launch("about"); break;
     case ACT_LOCK: lock_now(); break;
-    case ACT_RESTART: reboot(); break;
+    case ACT_RESTART: vfs_flush(); kprintf("DESKTOP: restarting\n"); reboot(); break;
     case ACT_OFF:
+        vfs_flush();
         state = SCR_OFF; desktop_dirty();
         kprintf("DESKTOP: shutting down\n");
         power_off();
@@ -430,7 +474,8 @@ static void draw_start(surface_t *d) {
         int cols = 6, cw = (mw - 64) / cols, ch = 80, gy = my + 124;
         int k = 0;
         for (int i = 0; i < app_count; i++) {
-            if (!strcmp(apps[i].id, "trash")) continue;
+            if (!strcmp(apps[i].id, "trash") || !app_installed(apps[i].id)) continue;
+            if (k >= 18) break;
             draw_app_cell(d, 210 + i, &apps[i], mx + 32 + (k % cols) * cw, gy + (k / cols) * (ch + 4), cw, ch);
             k++;
         }
@@ -463,7 +508,7 @@ static void draw_start(surface_t *d) {
         hits_add(&hl, 201, bx, my + 88, bw, 26);
         /* alphabetical list */
         int order[32], n = 0;
-        for (int i = 0; i < app_count; i++) order[n++] = i;
+        for (int i = 0; i < app_count; i++) if (app_installed(apps[i].id)) order[n++] = i;
         for (int i = 0; i < n; i++)
             for (int j = i + 1; j < n; j++)
                 if (strcmp(apps[order[j]].name, apps[order[i]].name) < 0) { int t = order[i]; order[i] = order[j]; order[j] = t; }
@@ -875,7 +920,7 @@ void shell_draw(surface_t *d) {
 }
 
 void shell_init(void) {
-    rtc_read(&now);
+    rtc_read_local(&now);
     last_rtc_ms = uptime_ms();
     state = SCR_LOCK;
     kprintf("DESKTOP: lock screen\n");
@@ -885,7 +930,7 @@ void shell_tick(void) {
     uint64_t t = uptime_ms();
     if (t - last_rtc_ms >= 1000) {
         int old_min = now.minute;
-        rtc_read(&now);
+        rtc_read_local(&now);
         last_rtc_ms = t;
         if (now.minute != old_min) desktop_dirty();
     }
@@ -957,7 +1002,7 @@ static void activate(int id) {
     if (id >= 800 && id < 840) { apply_layout(id); return; }
     if (id == 900) { sign_in(); return; }
     if (id == 901) { power_menu = !power_menu; desktop_dirty(); return; }
-    if (id == 910) { reboot(); return; }
+    if (id == 910) { vfs_flush(); reboot(); return; }
     if (id == 911) { do_action(ACT_OFF); return; }
     if (id == 950) { open_overlay(OV_NOTIF); return; }
 }
@@ -1092,4 +1137,8 @@ bool shell_key(event_t *ev) {
     if (overlay == OV_START && down) { start_key(ev); return true; }
     if (overlay != OV_NONE && down && ev->key != KEY_SHIFT && ev->key != KEY_CTRL && ev->key != KEY_ALT) return true;
     return false;
+}
+
+void app_power(int action) {
+    do_action(action == 0 ? ACT_LOCK : action == 1 ? ACT_RESTART : ACT_OFF);
 }
