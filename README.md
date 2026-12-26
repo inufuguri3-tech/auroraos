@@ -32,7 +32,7 @@
 PowerShellでISOのあるフォルダに移動して、次のコマンドを実行します。
 
 ```powershell
-Get-FileHash .\AuroraOS-0.3.0-build5-amd64.iso -Algorithm SHA256
+Get-FileHash .\AuroraOS-*.iso -Algorithm SHA256
 ```
 
 表示された値が `.sha256` ファイルの中身と同じなら、ファイルは壊れていません。
